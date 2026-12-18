@@ -19,7 +19,7 @@ from contextlib import contextmanager
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 ROOT = Path(os.environ.get("STUDIO_ROOT", r"C:\Users\singh\Documents\n8n\studio-data")).resolve()
 INBOX = ROOT / "inbox"
@@ -127,7 +127,7 @@ class StoryAssemblyRequest(BaseModel):
     storyboard_id: str
     media_ids: list[str] = Field(min_length=1, max_length=30)
     narration_media_id: str | None = None
-    generation_shot_ids: list[str] = Field(default_factory=list, max_length=30)
+    generation_shot_ids: list[str | None] = Field(default_factory=list, max_length=30)
     transition: Literal["cut", "fade"] = "cut"
 
 
@@ -137,6 +137,25 @@ class GeneratedStoryAssemblyRequest(BaseModel):
     shot_ids: list[str] = Field(min_length=1, max_length=30)
     narration_media_id: str | None = None
     transition: Literal["cut", "fade"] = "cut"
+
+
+class StoryShotSelection(BaseModel):
+    media_id: str | None = Field(default=None, min_length=1, max_length=128)
+    generation_shot_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode='after')
+    def one_source(self):
+        if bool(self.media_id) == bool(self.generation_shot_id):
+            raise ValueError('Choose exactly one media ID or generation shot ID per position')
+        return self
+
+
+class SelectedStoryAssemblyRequest(BaseModel):
+    request_id: str = Field(min_length=1, max_length=100)
+    storyboard_id: str
+    shots: list[StoryShotSelection] = Field(min_length=1, max_length=30)
+    narration_media_id: str | None = None
+    transition: Literal['cut', 'fade'] = 'cut'
 
 
 class Review(BaseModel):
@@ -1123,6 +1142,8 @@ def assemble_story(body: StoryAssemblyRequest, tasks: BackgroundTasks):
             if len(body.generation_shot_ids) != len(body.media_ids):
                 raise HTTPException(422, "Generation-shot provenance does not match the clip list")
             for number, (shot_id, media_id) in enumerate(zip(body.generation_shot_ids, body.media_ids), 1):
+                if shot_id is None:
+                    continue
                 record = db.execute("SELECT generation_shots.content,generation_assets.media_id "
                                     "FROM generation_shots JOIN generation_assets ON generation_assets.shot_id=generation_shots.id "
                                     "WHERE generation_shots.id=?", (shot_id,)).fetchone()
@@ -1173,6 +1194,31 @@ def assemble_generated_story(body: GeneratedStoryAssemblyRequest, tasks: Backgro
     return assemble_story(StoryAssemblyRequest(request_id=body.request_id,
         storyboard_id=body.storyboard_id, media_ids=media_ids,
         narration_media_id=body.narration_media_id, generation_shot_ids=body.shot_ids,
+        transition=body.transition), tasks)
+
+
+@app.post('/story/assemblies/from-selections')
+def assemble_selected_story(body: SelectedStoryAssemblyRequest, tasks: BackgroundTasks):
+    """Combine explicitly chosen local media and downloaded generation shots in order."""
+    media_ids, shot_ids = [], []
+    with connect() as db:
+        for number, selection in enumerate(body.shots, 1):
+            if selection.media_id:
+                media_ids.append(selection.media_id)
+                shot_ids.append(None)
+                continue
+            row = db.execute('SELECT s.content,a.media_id FROM generation_shots s '
+                             'LEFT JOIN generation_assets a ON a.shot_id=s.id WHERE s.id=?',
+                             (selection.generation_shot_id,)).fetchone()
+            if not row or not row['media_id']:
+                raise HTTPException(422, f'Shot {number} has no imported generated video')
+            source = json.loads(row['content'])
+            if source.get('storyboard_id') != body.storyboard_id or source.get('shot_number') != number:
+                raise HTTPException(422, f'Generation for shot {number} does not match this storyboard position')
+            media_ids.append(row['media_id'])
+            shot_ids.append(selection.generation_shot_id)
+    return assemble_story(StoryAssemblyRequest(request_id=body.request_id, storyboard_id=body.storyboard_id,
+        media_ids=media_ids, generation_shot_ids=shot_ids, narration_media_id=body.narration_media_id,
         transition=body.transition), tasks)
 
 
@@ -1304,7 +1350,7 @@ from studio.story import make_router
 app.include_router(make_router(connect, lock, lambda messages, schema: codex_plan(messages, [], schema, "storyboard"), lambda filename: ingest(Ingest(filename=filename)), INBOX))
 
 from studio.business import make_router as make_business_router
-app.include_router(make_business_router(connect, lock))
+app.include_router(make_business_router(connect, lock, INBOX, ffmpeg, lambda filename: ingest(Ingest(filename=filename)), analyze))
 
 from studio.publishing import make_router as make_publishing_router
 app.include_router(make_publishing_router(connect, lock, get_job))

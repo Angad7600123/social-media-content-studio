@@ -17,4 +17,8 @@ Control is through the Codex app in this project. n8n coordinates production. Th
 
 Do not count prepared adapters or simulated checks as proof of a real end-to-end result. Preserve the user's creative decisions and do not assume the old offline-only proposal still applies.
 
-On 19 December, added `/story/storyboards/{storyboard_id}/production`: Codex or n8n can inspect each storyboard position, generation candidates and their status, imported assets, narration and assembly jobs together. The worker exposes it after restart. It has not yet been exercised with a real storyboard; it does not choose or submit shots. No paid generation has been run.
+On 19 December, added `/story/storyboards/{storyboard_id}/production`: Codex or n8n can inspect each storyboard position, generation candidates and their status, imported assets, narration and assembly jobs together. A real lightning-test storyboard and quoted shot appeared in this view. The view does not choose or submit shots.
+
+Business: approved dossier claims or takeaways can now become vertical text-card video assets in the existing media catalogue. A local graphic render and ingest check passed; a real explainer and source review remain outstanding. These cards are not charts or diagrams.
+
+Entertainment: an explicit mixed-source assembly endpoint accepts local/external-rendered media alongside downloaded generation shots while retaining provenance for provider shots. It uses the existing preview and approval flow. Actual mixed-source assembly and provider output remain unverified. For the lightning test, the user approved a 5-credit quote and n8n attempted submission, but the worker received no usable job ID and marked the request reconciliation-required. The provider CLI subsequently showed an empty job list, a balance of 10 credits and no new transaction. Do not blindly resubmit; reconcile the uncertain attempt first. No completed video has been confirmed.

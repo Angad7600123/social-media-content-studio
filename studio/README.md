@@ -176,3 +176,7 @@ Use the Codex app in this project for creative control. The n8n chat workflow wa
 Real footage, paid generation and several phase acceptance criteria still need real-world validation.
 
 For a storyboard, `GET /story/storyboards/{storyboard_id}/production` reports shot candidates, provider and quote IDs, imported media, narration and assembly status together. It makes no selections or provider calls. Real storyboard use remains to be verified.
+
+Business graphics: after a human approves a source dossier, `POST /business/dossiers/{id}/graphics` can create a vertical claim card or takeaway card as an analysed media clip. Each request records the dossier, chosen claim and resulting media ID; factual review is still the user's responsibility. `GET` on the same path lists results. The clip can be explicitly selected for an edit. The initial design is a static text card, not an auto-generated chart or animated diagram.
+
+Mixed story sources: `POST /story/assemblies/from-selections` accepts ordered `shots`, each containing exactly one `media_id` (local or externally rendered video) or `generation_shot_id` (a downloaded provider shot associated with that storyboard position). It checks clip availability and duration, records generation provenance, and sends the assembly to the existing review/export flow. Narration is optional. It does not select content, trigger generation, or approve an export.

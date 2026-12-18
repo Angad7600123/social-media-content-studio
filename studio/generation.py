@@ -70,7 +70,7 @@ def invoke(args, timeout=90):
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise HTTPException(503, 'Higgsfield command unavailable or timed out') from exc
     if result.returncode:
-        raise HTTPException(502, 'Higgsfield did not accept the request; check sign-in, model access and settings')
+        raise HTTPException(502, f'Higgsfield command exited with code {result.returncode}; check sign-in, model access and settings')
     try:
         return json.loads(result.stdout)
     except ValueError as exc:
@@ -143,6 +143,9 @@ def make_router(connect, lock, ingest, analyze, inbox):
             provider_job_id TEXT, result TEXT
         )''')
         db.execute('CREATE TABLE IF NOT EXISTS generation_assets (shot_id TEXT PRIMARY KEY, media_id TEXT NOT NULL)')
+        columns = {row[1] for row in db.execute('PRAGMA table_info(generation_shots)')}
+        if 'submission_diagnostic' not in columns:
+            db.execute('ALTER TABLE generation_shots ADD COLUMN submission_diagnostic TEXT')
         db.execute("UPDATE generation_shots SET state='reconciliation_required' WHERE state='submitting'")
 
     @router.post('/generation/shots')
@@ -217,6 +220,7 @@ def make_router(connect, lock, ingest, analyze, inbox):
         return {'id': row['id'], 'content': json.loads(row['content']), 'state': row['state'], 'media_id': asset['media_id'] if asset else None,
                 'quote': json.loads(row['quote']) if row['quote'] else None, 'quote_id': row['quote_id'],
                 'provider_job_id': row['provider_job_id'], 'result': json.loads(row['result']) if row['result'] else None,
+                'submission_diagnostic': row['submission_diagnostic'],
                 'notice': 'Text-only request. Line breaks are converted to spaces to avoid a reported CLI truncation issue; review the saved prompt. Approval applies only to this exact shot and quote.'}
 
     @router.post('/generation/shots/{shot_id}/quote')
@@ -265,11 +269,17 @@ def make_router(connect, lock, ingest, analyze, inbox):
                 raise ValueError('Unexpected job identifier')
             provider_id = response[0]
         except Exception as exc:
+            if isinstance(exc, HTTPException):
+                diagnostic = str(exc.detail)
+            elif isinstance(exc, ValueError):
+                diagnostic = 'Provider response did not contain an expected job identifier'
+            else:
+                diagnostic = 'Submission failed before a job identifier could be confirmed'
             with connect() as db:
-                db.execute("UPDATE generation_shots SET state='reconciliation_required' WHERE id=?", (shot_id,))
+                db.execute("UPDATE generation_shots SET state='reconciliation_required',submission_diagnostic=? WHERE id=?", (diagnostic, shot_id))
             raise HTTPException(502, 'Submission may have reached Higgsfield. Check your Higgsfield job history before retrying.') from exc
         with connect() as db:
-            db.execute("UPDATE generation_shots SET state='submitted',provider_job_id=? WHERE id=?", (provider_id, shot_id))
+            db.execute("UPDATE generation_shots SET state='submitted',provider_job_id=?,submission_diagnostic=NULL WHERE id=?", (provider_id, shot_id))
         return {'id': shot_id, 'state': 'submitted', 'provider_job_id': provider_id, 'existing': False}
 
     @router.post('/generation/shots/{shot_id}/reconcile')
