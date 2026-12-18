@@ -25,4 +25,6 @@ Entertainment: an explicit mixed-source assembly endpoint accepts local/external
 
 The user checked that no lightning video appeared and approved one retry at 5 credits. That retry also returned no job ID (CLI exit code 3); the provider still listed no video and showed 10 credits with no new transaction. Both attempts remain reconciliation-required; no third submission is authorized. Provider stderr was not retained, so the underlying cause is not established.
 
+Follow-up: the connected Higgsfield account reports the free plan. On 19 December the provider's [pricing information](https://higgsfield.ai/pricing.md) listed Seedance 2.0 Mini access with Starter and stated free-generation allowances are website-only. This is a plausible access limitation, not a confirmed diagnosis of the discarded error. The website also displayed a US availability restriction for this model; the cause and applicability to the user's account are not confirmed. Do not circumvent regional restrictions or assume an upgrade will resolve the failure.
+
 The two existing n8n workflows were updated and republished, without adding workflows. The new business graphic form, mixed-source assembly form and original business review form returned HTTP 200. Real end-to-end use of those forms remains unverified.
