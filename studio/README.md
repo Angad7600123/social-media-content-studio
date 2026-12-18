@@ -159,8 +159,8 @@ The draft workflow `Content Studio - Read Social Media Notion Plan` reads the
 first-level blocks of the user's Social Media page into a local snapshot when
 run manually. The Notion node needs a private n8n credential and the Notion
 page must be shared with that integration. It does not read child pages or
-nested blocks, run on a schedule, or update Notion. It has not yet been run
-with the user's credential. Open the workflow at
+nested blocks, run on a schedule, or update Notion. The user connected the
+credential and a manual read succeeded on 18 December 2026. Open the workflow at
 `http://127.0.0.1:5678/workflow/HnotionRead00001`.
 
 Higgsfield CLI access is authenticated. The first selected model is

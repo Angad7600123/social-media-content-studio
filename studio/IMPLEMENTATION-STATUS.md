@@ -100,6 +100,7 @@ provider tests; validate them gradually after accounts and real inputs are ready
   the default for new shot requests. Current credit prices can change.
 - The user does not have a Claude subscription, so Claude remains unconnected.
   Codex is signed in. No Claude purchase or API billing was enabled.
-- An n8n draft was created to read top-level blocks from the Social Media Notion
-  page into a local snapshot. A separate Notion integration credential and page
-  access are needed, and the workflow has not been run with that credential.
+- The user created a private Notion integration, shared the Social Media page,
+  and saved the credential directly in n8n. A manual read-only execution saved
+  a local snapshot of 183 top-level blocks. Nested blocks and child pages are
+  not included; automatic idea ingestion is not yet implemented.
