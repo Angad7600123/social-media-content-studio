@@ -19,3 +19,15 @@ The account reports free plan and 10 credits. Two attempts at an approved 5-cred
 ## Selection and approval
 
 For the current lightning test, Google Flow is a potential free-account website route. For automated Seedance generation, fal is a candidate, subject to account and payment setup and a separate exact-cost approval. Neither alternative has been validated end to end in this studio. Preserve provider/model choices per shot and never silently reroute or spend on another provider.
+
+## Model comparison, 19 December 2026
+
+[Arena's text-to-video leaderboard](https://arena.ai/leaderboard/video/text-to-video), based on blind user preferences and dated 16 December, placed Muse Video 2 first, Gemini Omni 1.2 Flash second, Kling 4.0 fifth, Seedance 2.5 seventh and Seedance 2.0 eighth. These rankings are useful indicators, not guarantees for a specific prompt; mini, fast and full variants are not interchangeable.
+
+- Google Flow Omni Flash 1.2: [Google's guide](https://support.google.com/flow/answer/16526234) lists 3 daily credits/second at 720p for videos up to 10 seconds for non-Ultra users; the observed account had 50 credits. A 5-second clip would be 15 credits if that rate applies. Flow has web usage limits and the observed account required visible watermarking. No automated Flow integration is established.
+- Google Veo 3.1 Lite: same guide lists 10 Flow credits for a 4-, 6- or 8-second 720p clip for non-Ultra users. Separately, [fal's API](https://fal.ai/models/fal-ai/veo3.1/lite) lists $0.03/s without audio or $0.05/s with audio at 720p; check allowed durations. API billing and Flow credits are separate.
+- Seedance 2.0 Mini: [fal](https://fal.ai/models/bytedance/seedance-2.0/mini/text-to-video) estimates $0.0721/s at 480p and $0.1547/s at 720p, token billed; about $0.36 or $0.77 for 5 seconds. Supports audio. Mini is distinct from the higher-ranked standard versions.
+- Kling 2.6 Pro: [fal](https://fal.ai/models/fal-ai/kling-video/v2.6/pro/text-to-video) lists $0.07/s without audio and $0.14/s with audio, or $0.35/$0.70 for five seconds. Different from the higher-ranked Kling 4.0.
+- Wan 2.6: [fal](https://fal.ai/wan-2.6) lists $0.10/s at 720p, roughly $0.50 for five seconds, with different reference options. Different from the higher-ranked Wan 3.0.
+
+fal endpoints are candidates for a common API adapter; actual access, account funding, region, exact cost, safety and performance have not been verified. None has been connected to this studio yet. Google Flow credits are not API credits.
