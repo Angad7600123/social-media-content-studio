@@ -1,0 +1,77 @@
+{
+  "id": "HgenBatchQuote01",
+  "name": "Content Studio - Quote Multiple Shots",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Quote several shots",
+        "formDescription": "Enter shot IDs, one per line. This requests estimates only and does not create generations. If a later quote fails, earlier quotes remain saved.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Shot IDs",
+              "fieldType": "textarea",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "924fe289-a988-429a-bfb7-bfc4efe9b635",
+      "name": "Shot input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "e13c9d5a-caca-4a0d-8067-b8623da2c1c7"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/generation/quote-batch",
+        "options": {
+          "timeout": 900000
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({shot_ids:$json['Shot IDs'].split(String.fromCharCode(10)).map(s=>s.trim()).filter(Boolean)}) }}"
+      },
+      "id": "737b4941-27c1-4cec-894c-abc276c00201",
+      "name": "Run shot step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Shot input": {
+      "main": [
+        [
+          {
+            "node": "Run shot step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

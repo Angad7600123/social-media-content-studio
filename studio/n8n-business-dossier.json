@@ -1,0 +1,89 @@
+{
+  "name": "Content Studio - Business Sources",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Create a business source review",
+        "formDescription": "Enter sources and claims as JSON arrays. Sources: [{\"title\":\"...\",\"location\":\"...\",\"notes\":\"...\"}]. Claims: [{\"text\":\"...\",\"kind\":\"factual\",\"source_numbers\":[1]}]. Kind can also be personal_experience or opinion. Entries are saved locally; sources are not verified automatically.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Title",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Takeaway",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Sources JSON",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Claims JSON",
+              "fieldType": "textarea",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "492a53ef-9512-44c0-a456-f2a4ee5ecf7d",
+      "name": "Business input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "656464bd-c469-4473-81bb-cbd603959f2f"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/business/dossiers",
+        "options": {},
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-business-'+$execution.id,title:$json['Title'],takeaway:$json['Takeaway'],sources:JSON.parse($json['Sources JSON']),claims:JSON.parse($json['Claims JSON'])}) }}"
+      },
+      "id": "fa605c60-1c6d-487f-b1f6-f759ccb5f947",
+      "name": "Save local review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Business input": {
+      "main": [
+        [
+          {
+            "node": "Save local review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

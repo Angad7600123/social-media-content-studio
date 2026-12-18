@@ -1,0 +1,188 @@
+{
+  "name": "Content Studio - Approve and Export",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Approve preview for final export",
+        "formDescription": "Enter the job ID for the preview you reviewed.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Job ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Review notes",
+              "fieldType": "textarea",
+              "requiredField": false
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "5ed5b36c-a98e-4a3d-b0d4-e30cfd7c9aab",
+      "name": "Choose preview",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "9e6f3b12-07d4-4a17-889a-bd27976645e2"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/jobs/' + encodeURIComponent($json['Job ID']) + '/approve' }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({notes: $json['Review notes'] || ''}) }}",
+        "options": {}
+      },
+      "id": "8fb1c7fc-7748-4171-a261-88137436b327",
+      "name": "Approve and start export",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "id": "0d070792-1af6-4fbf-871f-8587587485cf",
+      "name": "Wait for local processing",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        700,
+        300
+      ],
+      "webhookId": "ad42d71e-2699-4b43-bc90-0b4c38f108ac"
+    },
+    {
+      "parameters": {
+        "url": "={{ 'http://127.0.0.1:8765/jobs/' + $('Choose preview').first().json['Job ID'] }}",
+        "options": {}
+      },
+      "id": "96401ab4-e0d3-4510-bd1f-8b856ccec673",
+      "name": "Check processing status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb938f06-352d-4fa0-8e10-59cf3611c006",
+              "leftValue": "={{ ['completed', 'failed'].includes($json.state) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "49af6d87-2d0c-4a20-a80e-ee6733f88e4c",
+      "name": "Finished or failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Wait for local processing": {
+      "main": [
+        [
+          {
+            "node": "Check processing status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check processing status": {
+      "main": [
+        [
+          {
+            "node": "Finished or failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finished or failed?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose preview": {
+      "main": [
+        [
+          {
+            "node": "Approve and start export",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approve and start export": {
+      "main": [
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 3600
+  },
+  "active": false
+}

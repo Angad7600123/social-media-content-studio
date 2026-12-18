@@ -1,0 +1,256 @@
+{
+  "id": "HgenSubmit000001",
+  "name": "Content Studio - Approve Generated Shot",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Approve a generated shot",
+        "formDescription": "Review the exact shot and credit quote before submitting. This can use Higgsfield credits. Form receipt does not confirm submission; check the studio dashboard. n8n polls and imports a completed video for editing.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Shot ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Quote ID",
+              "fieldType": "text",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "9f81a70c-40a2-472e-a3d8-0b60dbd8a6e1",
+      "name": "Shot input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "71f6bad2-afce-48a9-8593-050a4234b630"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/generation/shots/' + encodeURIComponent($json['Shot ID']) + '/submit' }}",
+        "options": {
+          "timeout": 120000
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({quote_id:$json['Quote ID']}) }}"
+      },
+      "id": "bfdf1bdf-e20d-481a-925d-0f348d40b4c1",
+      "name": "Run shot step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 75,
+        "unit": "seconds"
+      },
+      "id": "fe616c0e-2ec2-45bb-8061-fc9c3d090c92",
+      "name": "Wait before checking",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        700,
+        300
+      ],
+      "webhookId": "4c7d7853-175f-443a-b66e-58ca98163262"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/generation/shots/' + encodeURIComponent($('Shot input').first().json['Shot ID']) + '/status' }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "edcd6edb-e71a-46c8-b0b7-407c3b0fb699",
+      "name": "Check Higgsfield status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a68eb941-0407-427c-be2c-01363ee60923",
+              "leftValue": "={{ ['queued','pending','in_progress','processing','created','submitted'].includes(String($json.result?.status || '').toLowerCase()) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "de70d966-3fd6-4702-a104-7e639a220b1f",
+      "name": "Still processing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "23c9ab93-de56-45c4-a1f8-bc90c8ac94c8",
+              "leftValue": "={{ String($json.result?.status || '').toLowerCase() === 'completed' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "790d52ec-04ca-4982-a761-544e72f174a2",
+      "name": "Video completed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1360,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/generation/shots/' + encodeURIComponent($('Shot input').first().json['Shot ID']) + '/download' }}",
+        "options": {
+          "timeout": 900000
+        }
+      },
+      "id": "328b0687-8407-460b-85b9-b5ad7355f7ca",
+      "name": "Import completed video",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1580,
+        350
+      ]
+    }
+  ],
+  "connections": {
+    "Shot input": {
+      "main": [
+        [
+          {
+            "node": "Run shot step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run shot step": {
+      "main": [
+        [
+          {
+            "node": "Wait before checking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait before checking": {
+      "main": [
+        [
+          {
+            "node": "Check Higgsfield status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Higgsfield status": {
+      "main": [
+        [
+          {
+            "node": "Still processing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still processing?": {
+      "main": [
+        [
+          {
+            "node": "Wait before checking",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Video completed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Video completed?": {
+      "main": [
+        [
+          {
+            "node": "Import completed video",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 3600
+  },
+  "active": false
+}

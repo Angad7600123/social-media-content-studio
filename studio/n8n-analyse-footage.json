@@ -1,0 +1,207 @@
+{
+  "name": "Content Studio - Analyse Footage",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Analyse a local clip",
+        "formDescription": "Enter the filename in the local inbox.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Filename",
+              "fieldType": "text",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "f13a50da-8d2a-4a08-a5ed-6d47840b6d6b",
+      "name": "Choose local clip",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "357f4eba-ec57-476f-b241-188b514f808a"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/ingest",
+        "options": {
+          "timeout": 600000
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({filename:$json.Filename}) }}"
+      },
+      "id": "c187f1e8-3801-4a66-adc1-7e696f845edf",
+      "name": "Register local clip",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/media/' + $('Register local clip').first().json.id + '/analyze' }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "e3b8a129-1491-492b-8c42-1131acfeade2",
+      "name": "Extract metadata and frames",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/media/' + $('Register local clip').first().json.id + '/scenes' }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "c6ddea21-fbc7-4703-97ae-9ac8fda753a7",
+      "name": "Detect scenes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb938f06-352d-4fa0-8e10-59cf3611c006",
+              "leftValue": "={{ $('Extract metadata and frames').first().json.has_audio }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5877cddd-16f1-442e-b5ad-bb4baeea6a6d",
+      "name": "Has audio?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1180,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/media/' + $('Register local clip').first().json.id + '/transcribe' }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "0ea9da98-618e-42dd-a85d-79c7f31fa490",
+      "name": "Transcribe speech locally",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1420,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Choose local clip": {
+      "main": [
+        [
+          {
+            "node": "Register local clip",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Register local clip": {
+      "main": [
+        [
+          {
+            "node": "Extract metadata and frames",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract metadata and frames": {
+      "main": [
+        [
+          {
+            "node": "Detect scenes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detect scenes": {
+      "main": [
+        [
+          {
+            "node": "Has audio?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has audio?": {
+      "main": [
+        [
+          {
+            "node": "Transcribe speech locally",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 1800
+  },
+  "active": false
+}

@@ -1,0 +1,73 @@
+{
+  "id": "HgenQuote0000001",
+  "name": "Content Studio - Quote Generated Shot",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Quote a generated shot",
+        "formDescription": "Enter a saved shot ID. This requests a credit estimate only; it does not create a generation.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Shot ID",
+              "fieldType": "text",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "76322858-a7f0-4e5e-b799-d1f15254dac8",
+      "name": "Shot input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "679fdc5b-ae6f-4c14-af33-e6c619b7169d"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/generation/shots/' + encodeURIComponent($json['Shot ID']) + '/quote' }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "5d6c6f4e-3bb7-4635-b3f9-94babc223b56",
+      "name": "Run shot step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Shot input": {
+      "main": [
+        [
+          {
+            "node": "Run shot step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

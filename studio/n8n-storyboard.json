@@ -1,0 +1,83 @@
+{
+  "id": "HstrBoard0000001",
+  "name": "Content Studio - Create Storyboard With Codex",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Create a storyboard with Codex",
+        "formDescription": "Enter an existing episode ID and any extra creative direction. The episode brief and world details are sent to Codex. This creates a storyboard, not a video and not an approved story ending.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Episode ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Creative direction (optional)",
+              "fieldType": "textarea",
+              "requiredField": false
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "bdcc21e8-219b-411b-bec3-a0e6bfdae499",
+      "name": "Storyboard input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "571b0b6a-ddcd-4d7a-842d-e093602b5664"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/story/episodes/' + encodeURIComponent($json['Episode ID']) + '/storyboard' }}",
+        "options": {
+          "timeout": 900000
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-storyboard-'+$execution.id,instructions:$json['Creative direction (optional)'] || ''}) }}"
+      },
+      "id": "fa90ac56-60c6-481e-b119-8dfeb17546ce",
+      "name": "Create storyboard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Storyboard input": {
+      "main": [
+        [
+          {
+            "node": "Create storyboard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 1200
+  },
+  "active": false
+}

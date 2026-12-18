@@ -1,0 +1,216 @@
+{
+  "name": "Content Studio - Plan Story Locally",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Plan a video locally",
+        "formDescription": "Codex sends the brief, transcript, and sample frames online. Claude sends the brief, transcript and local frame descriptions online. Local keeps planning on this PC.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Media IDs",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Creative goal",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Target seconds",
+              "fieldType": "number",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Reference media IDs (optional)",
+              "fieldType": "textarea",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "Creative controller",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "codex"
+                  },
+                  {
+                    "option": "claude"
+                  },
+                  {
+                    "option": "local"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "77de22a8-ad9d-4ae5-8f94-25c68e03ec23",
+      "name": "Creative brief",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "a8b9c3d0-43b9-4bda-86bb-b27038a287d3"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/creative-plan/jobs",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-plan-' + $execution.id,goal:$json['Creative goal'],media_ids:$json['Media IDs'].split(String.fromCharCode(10)).map(s => s.trim()).filter(Boolean),reference_ids:($json['Reference media IDs (optional)'] || '').split(String.fromCharCode(10)).map(s => s.trim()).filter(Boolean),controller:$json['Creative controller'],target_seconds:Number($json['Target seconds'])}) }}",
+        "options": {}
+      },
+      "id": "35c5032c-b742-4635-a9fa-cdca23d44de8",
+      "name": "Start local creative planning",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "id": "b8a62e7c-d95e-4f1b-982a-37e4ac183559",
+      "name": "Wait for local processing",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        700,
+        300
+      ],
+      "webhookId": "ebec66f3-d16c-4693-a9fa-616b711931c5"
+    },
+    {
+      "parameters": {
+        "url": "={{ 'http://127.0.0.1:8765/jobs/' + $('Start local creative planning').first().json.id }}",
+        "options": {}
+      },
+      "id": "70e83666-e84e-4fab-8f27-15b40ce62308",
+      "name": "Check processing status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb938f06-352d-4fa0-8e10-59cf3611c006",
+              "leftValue": "={{ ['plan_ready','failed'].includes($json.state) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5e6647ce-4321-4f73-867c-1fc37eed69f3",
+      "name": "Finished or failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Wait for local processing": {
+      "main": [
+        [
+          {
+            "node": "Check processing status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check processing status": {
+      "main": [
+        [
+          {
+            "node": "Finished or failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finished or failed?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Creative brief": {
+      "main": [
+        [
+          {
+            "node": "Start local creative planning",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start local creative planning": {
+      "main": [
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 7200
+  },
+  "active": false
+}

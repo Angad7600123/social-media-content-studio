@@ -1,0 +1,73 @@
+{
+  "id": "HgenDownload0001",
+  "name": "Content Studio - Import Generated Shot",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Import a completed generated shot",
+        "formDescription": "First check the shot status. When it is completed, enter the shot ID to save and analyse the generated video locally.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Shot ID",
+              "fieldType": "text",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "03e863ea-c8d6-4f03-92ab-cd87e8265324",
+      "name": "Shot input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "1e5cc8f2-2f6a-4f22-aacf-5e3f66995c22"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/generation/shots/' + encodeURIComponent($json['Shot ID']) + '/download' }}",
+        "options": {
+          "timeout": 900000
+        }
+      },
+      "id": "33e63bda-feb5-43cd-aa71-4d2436bed021",
+      "name": "Run shot step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Shot input": {
+      "main": [
+        [
+          {
+            "node": "Run shot step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

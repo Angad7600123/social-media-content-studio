@@ -1,0 +1,94 @@
+{
+  "name": "Content Studio - Personal Reel",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Create a local preview",
+        "formDescription": "Enter the filenames already placed in the studio inbox, one per line.",
+        "formFields": {"values": [
+          {"fieldLabel": "Filenames", "fieldType": "textarea", "requiredField": true},
+          {"fieldLabel": "Seconds per clip", "fieldType": "number", "requiredField": true},
+          {"fieldLabel": "Transition", "fieldType": "dropdown", "requiredField": true,
+           "fieldOptions": {"values": [{"option": "cut"}, {"option": "fade"}]}}
+        ]},
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {"respondWith": "redirect", "redirectUrl": "http://127.0.0.1:8765/"}
+          }
+        }
+      },
+      "id": "cb938f06-352d-4fa0-8e10-59cf3611c001",
+      "name": "Choose footage",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [220, 300],
+      "webhookId": "cb938f06-352d-4fa0-8e10-59cf3611c001"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/production",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id: 'n8n-' + $execution.id, files: $json.Filenames.split(String.fromCharCode(10)).map(s => s.trim()).filter(Boolean), max_seconds_per_clip: Number($json['Seconds per clip']), transition: $json.Transition}) }}",
+        "options": {}
+      },
+      "id": "cb938f06-352d-4fa0-8e10-59cf3611c002",
+      "name": "Start local production",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {"amount": 5, "unit": "seconds"},
+      "id": "cb938f06-352d-4fa0-8e10-59cf3611c003",
+      "name": "Wait for local processing",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [700, 300],
+      "webhookId": "cb938f06-352d-4fa0-8e10-59cf3611c003"
+    },
+    {
+      "parameters": {
+        "url": "={{ 'http://127.0.0.1:8765/jobs/' + $('Start local production').first().json.id }}",
+        "options": {}
+      },
+      "id": "cb938f06-352d-4fa0-8e10-59cf3611c004",
+      "name": "Check processing status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2},
+          "conditions": [{
+            "id": "cb938f06-352d-4fa0-8e10-59cf3611c006",
+            "leftValue": "={{ ['needs_review', 'approved', 'failed'].includes($json.state) }}",
+            "rightValue": true,
+            "operator": {"type": "boolean", "operation": "true", "singleValue": true}
+          }],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cb938f06-352d-4fa0-8e10-59cf3611c005",
+      "name": "Finished or failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1140, 300]
+    }
+  ],
+  "connections": {
+    "Choose footage": {"main": [[{"node": "Start local production", "type": "main", "index": 0}]]},
+    "Start local production": {"main": [[{"node": "Wait for local processing", "type": "main", "index": 0}]]},
+    "Wait for local processing": {"main": [[{"node": "Check processing status", "type": "main", "index": 0}]]},
+    "Check processing status": {"main": [[{"node": "Finished or failed?", "type": "main", "index": 0}]]},
+    "Finished or failed?": {"main": [[], [{"node": "Wait for local processing", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1", "executionTimeout": 3600},
+  "active": false
+}

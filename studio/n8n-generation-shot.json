@@ -1,0 +1,121 @@
+{
+  "id": "HgenShot00000001",
+  "name": "Content Studio - Draft Generated Shot",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Draft a generated shot",
+        "formDescription": "Enter a Higgsfield video model ID, prompt and duration. No video is generated until you review a quote and explicitly submit the shot. This first route is text-only.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Model ID",
+              "fieldType": "text",
+              "requiredField": true,
+              "defaultValue": "seedance_2_0_mini"
+            },
+            {
+              "fieldLabel": "Shot prompt",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Duration in seconds",
+              "fieldType": "number",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Episode ID optional",
+              "fieldType": "text",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "Aspect ratio",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "9:16"
+                  },
+                  {
+                    "option": "16:9"
+                  },
+                  {
+                    "option": "1:1"
+                  },
+                  {
+                    "option": "4:3"
+                  },
+                  {
+                    "option": "3:4"
+                  },
+                  {
+                    "option": "21:9"
+                  }
+                ]
+              },
+              "defaultValue": "9:16"
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "841a0720-9166-40d9-ae44-f5f617ae9abc",
+      "name": "Shot input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "f699ce53-ffc8-4f38-9810-28a7691257fc"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/generation/shots",
+        "options": {
+          "timeout": 120000
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-shot-'+$execution.id,model:$json['Model ID'],prompt:$json['Shot prompt'],duration:Number($json['Duration in seconds']),episode_id:$json['Episode ID optional'] || '',aspect_ratio:$json['Aspect ratio']}) }}"
+      },
+      "id": "ad63872b-3ec1-45b8-a169-9eedf21d5eb1",
+      "name": "Run shot step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Shot input": {
+      "main": [
+        [
+          {
+            "node": "Run shot step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

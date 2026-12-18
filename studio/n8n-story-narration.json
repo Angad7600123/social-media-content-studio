@@ -1,0 +1,89 @@
+{
+  "id": "HstoryVoice00001",
+  "name": "Content Studio - Generate Local Narration",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Generate local storyboard narration",
+        "formDescription": "Choose an installed Windows voice from http://127.0.0.1:8765/story/voices. This produces a synthetic voiceover from the storyboard narration text and saves it locally. Listen before using it.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Storyboard ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Voice name",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Speech rate (-5 to 5)",
+              "fieldType": "number",
+              "requiredField": true,
+              "defaultValue": 0
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "aea39541-f0e6-4d13-93e4-a94ffcbb0e30",
+      "name": "Storyboard input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "a691b71d-bdb5-4557-a294-e38afd7621a8"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/story/storyboards/' + encodeURIComponent($json['Storyboard ID']) + '/narration' }}",
+        "options": {
+          "timeout": 900000
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-story-voice-'+$execution.id,voice:$json['Voice name'],rate:Number($json['Speech rate (-5 to 5)'])}) }}"
+      },
+      "id": "75e0ab5b-83b9-4f97-9603-45b95bd2dd6e",
+      "name": "Create storyboard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Storyboard input": {
+      "main": [
+        [
+          {
+            "node": "Create storyboard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 1200
+  },
+  "active": false
+}

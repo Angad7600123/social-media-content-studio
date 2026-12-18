@@ -1,0 +1,209 @@
+{
+  "name": "Content Studio - Assemble Generated Story",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Assemble generated story shots",
+        "formDescription": "Choose one imported generation-shot ID for each storyboard shot, in order. Optional narration must be registered first. Review the preview before final export.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Storyboard ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Generation shot IDs in order",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Transition",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "cut"
+                  },
+                  {
+                    "option": "fade"
+                  }
+                ]
+              }
+            },
+            {
+              "fieldLabel": "Narration media ID (optional)",
+              "fieldType": "text",
+              "requiredField": false
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "3fd7fce0-8f6d-4808-a668-3890c794fe62",
+      "name": "Approved plan",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "2c12f247-7a4f-4f37-b06a-ec7023190377"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/story/assemblies/from-generated",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-generated-assembly-' + $execution.id,storyboard_id:$json['Storyboard ID'],shot_ids:$json['Generation shot IDs in order'].split(String.fromCharCode(10)).map(s=>s.trim()).filter(Boolean),narration_media_id:$json['Narration media ID (optional)'] || null,transition:$json['Transition']}) }}",
+        "options": {}
+      },
+      "id": "a919885a-2650-4b39-89bc-fc337d142bb9",
+      "name": "Start approved plan",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "id": "76fc1a5b-1a90-4d24-9955-d40c79b9112d",
+      "name": "Wait for local processing",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        700,
+        300
+      ],
+      "webhookId": "5bad7423-2986-4649-9bd1-c4e320f4dd8e"
+    },
+    {
+      "parameters": {
+        "url": "={{ 'http://127.0.0.1:8765/jobs/' + $('Start approved plan').first().json.id }}",
+        "options": {}
+      },
+      "id": "9b0cd1cf-6509-4163-8c24-1e19b55512e3",
+      "name": "Check processing status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb938f06-352d-4fa0-8e10-59cf3611c006",
+              "leftValue": "={{ ['needs_review', 'approved', 'failed'].includes($json.state) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8c667268-ef85-4ec5-887c-0b084cb8a510",
+      "name": "Finished or failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Wait for local processing": {
+      "main": [
+        [
+          {
+            "node": "Check processing status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check processing status": {
+      "main": [
+        [
+          {
+            "node": "Finished or failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finished or failed?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved plan": {
+      "main": [
+        [
+          {
+            "node": "Start approved plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start approved plan": {
+      "main": [
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 3600
+  },
+  "active": false,
+  "id": "HgenAssemble0001"
+}

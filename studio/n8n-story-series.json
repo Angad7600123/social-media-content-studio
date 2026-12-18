@@ -1,0 +1,84 @@
+{
+  "name": "Content Studio - Create Story Series",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Create a story series",
+        "formDescription": "Save your own world bible and initial story state locally. State must be a JSON object.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Series title",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "World bible",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Initial state JSON",
+              "fieldType": "textarea",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "819e1219-09b9-459a-a7ab-b9f4ec6d85ab",
+      "name": "Story input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "e19c0293-080f-4568-b0a0-1da27670efc7"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/story/series",
+        "options": {},
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-story-series-'+$execution.id,title:$json['Series title'],world_bible:$json['World bible'],initial_state:JSON.parse($json['Initial state JSON'])}) }}"
+      },
+      "id": "44966d9a-722f-4535-bec0-4509af7bfd16",
+      "name": "Save local story",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Story input": {
+      "main": [
+        [
+          {
+            "node": "Save local story",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

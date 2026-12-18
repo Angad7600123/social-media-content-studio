@@ -1,0 +1,84 @@
+{
+  "name": "Content Studio - Review Business Sources",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Review a business source record",
+        "formDescription": "Inspect the source record and factual claims on the studio dashboard first. Enter approved or needs_changes. Approval records your review; it does not publish anything.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Dossier ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Decision",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Review notes",
+              "fieldType": "textarea",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "9f920326-2359-401c-b660-e3680c4439da",
+      "name": "Business input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "821b9d89-2912-4ef8-be7f-cdd8cef87db9"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/business/dossiers/' + encodeURIComponent($json['Dossier ID']) + '/review' }}",
+        "options": {},
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({decision:$json['Decision'],notes:$json['Review notes']}) }}"
+      },
+      "id": "a58c16c8-1a05-4822-8409-cb976e6fd7d0",
+      "name": "Save local review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Business input": {
+      "main": [
+        [
+          {
+            "node": "Save local review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

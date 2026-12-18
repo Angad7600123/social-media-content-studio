@@ -1,0 +1,80 @@
+{
+  "id": "HpubReview000001",
+  "name": "Content Studio - Review Publishing Draft",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Review a publishing draft",
+        "formDescription": "Review the exact video and text on the local dashboard first. This records your review and does not upload or publish.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Draft ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Review notes",
+              "fieldType": "textarea",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "b05de617-172a-411e-90bc-c997bbbb138c",
+      "name": "Publishing input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "729708a1-dfc7-4dde-86fc-3b36dfb71f42"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/publishing/drafts/' + encodeURIComponent($json['Draft ID']) + '/approve' }}",
+        "options": {},
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({notes:$json['Review notes']}) }}"
+      },
+      "id": "1ceda2b3-1ca3-455b-9520-d8e4b445fc69",
+      "name": "Save local preparation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Publishing input": {
+      "main": [
+        [
+          {
+            "node": "Save local preparation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

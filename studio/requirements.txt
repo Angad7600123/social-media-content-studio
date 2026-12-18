@@ -1,0 +1,8 @@
+fastapi==0.168.1
+uvicorn==0.57.0
+imageio-ffmpeg==0.8.2
+faster-whisper==1.2.1
+av==16.1.0
+scenedetect==0.7.4
+opencv-python==5.1.0.95
+opentimelineio==0.18.1

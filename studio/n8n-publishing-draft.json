@@ -1,0 +1,90 @@
+{
+  "id": "HpubDraft0000001",
+  "name": "Content Studio - Prepare Publishing",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Prepare a publishing review",
+        "formDescription": "Choose instagram or youtube and a completed export job ID. This saves a local draft; no upload happens.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Export job ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Platform: instagram or youtube",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Title",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Caption",
+              "fieldType": "textarea",
+              "requiredField": false
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "21ba92ac-36d8-4f0e-9f1c-e6bf7b709b00",
+      "name": "Publishing input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "af029287-10b4-4c8e-a396-407bfce54b68"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/publishing/drafts",
+        "options": {},
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-publication-'+$execution.id,job_id:$json['Export job ID'],platform:$json['Platform: instagram or youtube'],title:$json['Title'],caption:$json['Caption'] || ''}) }}"
+      },
+      "id": "f71b04eb-0d0c-4494-8ac5-0ae081f4d0b5",
+      "name": "Save local preparation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Publishing input": {
+      "main": [
+        [
+          {
+            "node": "Save local preparation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

@@ -1,0 +1,70 @@
+{
+  "name": "Content Studio - Approve Story Continuity",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Approve an episode ending",
+        "formDescription": "Review the exact episode and proposed state on the studio dashboard before entering its ID. This advances story continuity; it does not generate or publish a video.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Episode ID",
+              "fieldType": "text",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "98420803-bd5c-4393-82d9-656fd45d9d53",
+      "name": "Story input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "9d581ec9-bcda-489a-8397-4475f441ffe1"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/story/episodes/' + encodeURIComponent($json['Episode ID']) + '/approve' }}",
+        "options": {}
+      },
+      "id": "fa2e87fe-aec7-492d-863d-3e4851b19197",
+      "name": "Save local story",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Story input": {
+      "main": [
+        [
+          {
+            "node": "Save local story",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

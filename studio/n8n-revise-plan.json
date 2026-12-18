@@ -1,0 +1,188 @@
+{
+  "name": "Content Studio - Revise Creative Plan",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Revise a creative plan",
+        "formDescription": "Enter a reviewed plan ID and the changes you want.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Plan ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Revision instructions",
+              "fieldType": "textarea",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "6ac514d3-ef54-48b2-a5e6-8756bcc26f09",
+      "name": "Revision instructions",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "8588f0e8-a9d2-4ea1-a64a-87b529c8aeb4"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/creative-plan/' + encodeURIComponent($json['Plan ID']) + '/revise' }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-plan-revision-' + $execution.id,notes:$json['Revision instructions']}) }}",
+        "options": {}
+      },
+      "id": "d8433c97-f97b-47c2-8116-d83921a18bd7",
+      "name": "Start local plan revision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "id": "39868ccb-c950-4223-b12d-db5a5562c0af",
+      "name": "Wait for local processing",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        700,
+        300
+      ],
+      "webhookId": "18bc99d6-3611-46c2-914b-b7f4ebea2e64"
+    },
+    {
+      "parameters": {
+        "url": "={{ 'http://127.0.0.1:8765/jobs/' + $('Start local plan revision').first().json.id }}",
+        "options": {}
+      },
+      "id": "2e2f29ab-1dea-4318-a262-c331c9b30df9",
+      "name": "Check processing status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb938f06-352d-4fa0-8e10-59cf3611c006",
+              "leftValue": "={{ ['plan_ready','failed'].includes($json.state) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1c0a99c2-cda8-4da1-8e33-400130c278d3",
+      "name": "Finished or failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Wait for local processing": {
+      "main": [
+        [
+          {
+            "node": "Check processing status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check processing status": {
+      "main": [
+        [
+          {
+            "node": "Finished or failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finished or failed?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revision instructions": {
+      "main": [
+        [
+          {
+            "node": "Start local plan revision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start local plan revision": {
+      "main": [
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 7200
+  },
+  "active": false
+}

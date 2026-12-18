@@ -1,0 +1,193 @@
+{
+  "name": "Content Studio - Review Preview Locally",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Review a preview locally",
+        "formDescription": "Enter the preview job ID and the creative goal.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Preview job ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Creative goal",
+              "fieldType": "textarea",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "Sample frames (1 or 3)",
+              "fieldType": "number",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "b11703b3-99a1-48cd-bf92-851536f74ba3",
+      "name": "Review request",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "6b8b30e5-d5a1-4c31-bd94-e95ec88f8193"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/quality-reviews",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-review-' + $execution.id,target_job_id:$json['Preview job ID'],goal:$json['Creative goal'] || '',sample_count:Number($json['Sample frames (1 or 3)'])}) }}",
+        "options": {}
+      },
+      "id": "77e0b77b-7579-4cc6-94b8-1d21f78d3b74",
+      "name": "Start local preview review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "id": "909549f6-fe28-4621-bcd2-e473f97904e5",
+      "name": "Wait for local processing",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        700,
+        300
+      ],
+      "webhookId": "44f20c72-6e45-4cf7-ac35-f9675d27dd03"
+    },
+    {
+      "parameters": {
+        "url": "={{ 'http://127.0.0.1:8765/jobs/' + $('Start local preview review').first().json.id }}",
+        "options": {}
+      },
+      "id": "9a1018ef-888b-45d2-8539-907f2eca8ce2",
+      "name": "Check processing status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb938f06-352d-4fa0-8e10-59cf3611c006",
+              "leftValue": "={{ ['review_ready','failed'].includes($json.state) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "af8682f5-fd2e-49ec-bcb4-63afc5d6eae2",
+      "name": "Finished or failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Wait for local processing": {
+      "main": [
+        [
+          {
+            "node": "Check processing status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check processing status": {
+      "main": [
+        [
+          {
+            "node": "Finished or failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finished or failed?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Review request": {
+      "main": [
+        [
+          {
+            "node": "Start local preview review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start local preview review": {
+      "main": [
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 7200
+  },
+  "active": false
+}

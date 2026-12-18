@@ -1,0 +1,18 @@
+# Default to excluding local/private data. Explicitly allow source and workflow exports.
+*
+!.gitignore
+!README.md
+!n8n Social Media Automation Plan.md
+!studio/
+studio/*
+!studio/*.py
+!studio/README.md
+!studio/IMPLEMENTATION-STATUS.md
+!studio/requirements.txt
+!studio/start.ps1
+!studio/start-all.ps1
+!studio/check*.ps1
+!studio/n8n-*.json
+studio/n8n-test*.json
+studio/n8n-*-backup*.json
+studio/n8n-*-import.json

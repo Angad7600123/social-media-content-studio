@@ -1,0 +1,89 @@
+{
+  "name": "Content Studio - Draft Story Episode",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Draft a story episode",
+        "formDescription": "Enter an existing series ID, your episode idea, ending, and proposed full next state as a JSON object. This does not generate a video or change the series state.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Series ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Episode brief",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Proposed ending",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Proposed next state JSON",
+              "fieldType": "textarea",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "a47c2a34-73ee-41b4-8b8e-12f11913420d",
+      "name": "Story input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "5156c765-e5ea-4c1a-b576-2ee638ee6208"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/story/episodes",
+        "options": {},
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-story-episode-'+$execution.id,series_id:$json['Series ID'],brief:$json['Episode brief'],proposed_ending:$json['Proposed ending'],proposed_state:JSON.parse($json['Proposed next state JSON'])}) }}"
+      },
+      "id": "c5addd02-b125-4110-937f-cac2e629e15c",
+      "name": "Save local story",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Story input": {
+      "main": [
+        [
+          {
+            "node": "Save local story",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

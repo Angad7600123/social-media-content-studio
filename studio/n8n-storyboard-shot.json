@@ -1,0 +1,114 @@
+{
+  "id": "HgenFromBoard001",
+  "name": "Content Studio - Prepare Storyboard Shot",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Prepare a storyboard shot",
+        "formDescription": "Enter a storyboard ID, shot number and your chosen Higgsfield model ID. This saves the shot as a draft; it does not generate video or use credits.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Storyboard ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Shot number",
+              "fieldType": "number",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Higgsfield model ID",
+              "fieldType": "text",
+              "requiredField": true,
+              "defaultValue": "seedance_2_0_mini"
+            },
+            {
+              "fieldLabel": "Aspect ratio",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "9:16"
+                  },
+                  {
+                    "option": "16:9"
+                  },
+                  {
+                    "option": "1:1"
+                  },
+                  {
+                    "option": "4:3"
+                  },
+                  {
+                    "option": "3:4"
+                  },
+                  {
+                    "option": "21:9"
+                  }
+                ]
+              },
+              "defaultValue": "9:16"
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "e06e7170-7cf2-48b9-b806-97462bcad9b9",
+      "name": "Select storyboard shot",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "9536736f-a61c-440f-9b36-42f31125a03e"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/generation/from-storyboard",
+        "options": {},
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-story-shot-'+$execution.id,storyboard_id:$json['Storyboard ID'],shot_number:Number($json['Shot number']),model:$json['Higgsfield model ID'],aspect_ratio:$json['Aspect ratio']}) }}"
+      },
+      "id": "ee991f7e-4b67-4bd8-9f6a-f319f267d10a",
+      "name": "Prepare generation draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Select storyboard shot": {
+      "main": [
+        [
+          {
+            "node": "Prepare generation draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

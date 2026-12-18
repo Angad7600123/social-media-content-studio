@@ -1,0 +1,222 @@
+{
+  "name": "Content Studio - Plan Business Explainer",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Plan a business explainer",
+        "formDescription": "Use an approved business source record and analysed footage. Claude and Codex send the selected brief and footage analysis to their services.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Approved source record ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Media IDs",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Reference media IDs (optional)",
+              "fieldType": "textarea",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "Target seconds",
+              "fieldType": "number",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Creative controller",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "codex"
+                  },
+                  {
+                    "option": "claude"
+                  },
+                  {
+                    "option": "local"
+                  }
+                ]
+              }
+            },
+            {
+              "fieldLabel": "Additional direction (optional)",
+              "fieldType": "textarea",
+              "requiredField": false
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "77bb6fca-46d4-4bd8-ab26-9a35f25ae0c3",
+      "name": "Creative brief",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "2b115ba3-e3c2-4c25-b807-aad8c26c493c"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/business/planning-jobs",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-business-plan-' + $execution.id,dossier_id:$json['Approved source record ID'],media_ids:$json['Media IDs'].split(String.fromCharCode(10)).map(s=>s.trim()).filter(Boolean),reference_ids:($json['Reference media IDs (optional)'] || '').split(String.fromCharCode(10)).map(s=>s.trim()).filter(Boolean),target_seconds:Number($json['Target seconds']),controller:$json['Creative controller'],instructions:$json['Additional direction (optional)'] || ''}) }}",
+        "options": {}
+      },
+      "id": "936cea6c-c87b-43b1-929e-b46cbe535315",
+      "name": "Start local creative planning",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "id": "2f426b29-4ed8-49c2-8a54-889ad4fe9bd9",
+      "name": "Wait for local processing",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        700,
+        300
+      ],
+      "webhookId": "512b8647-db1d-4537-a55d-13093e09d777"
+    },
+    {
+      "parameters": {
+        "url": "={{ 'http://127.0.0.1:8765/jobs/' + $('Start local creative planning').first().json.id }}",
+        "options": {}
+      },
+      "id": "c8ab89c9-681a-4fe4-9d4b-8509121b9992",
+      "name": "Check processing status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb938f06-352d-4fa0-8e10-59cf3611c006",
+              "leftValue": "={{ ['plan_ready','failed'].includes($json.state) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fee97fca-5b3f-4d70-bc6c-e98ecd865027",
+      "name": "Finished or failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Wait for local processing": {
+      "main": [
+        [
+          {
+            "node": "Check processing status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check processing status": {
+      "main": [
+        [
+          {
+            "node": "Finished or failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finished or failed?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Creative brief": {
+      "main": [
+        [
+          {
+            "node": "Start local creative planning",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start local creative planning": {
+      "main": [
+        [
+          {
+            "node": "Wait for local processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 7200
+  },
+  "active": false,
+  "id": "HbizPlan00000001"
+}

@@ -1,0 +1,82 @@
+{
+  "id": "HgenReconcile001",
+  "name": "Content Studio - Reconcile Generated Shot",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Reconcile an uncertain shot",
+        "formDescription": "If submission was uncertain, inspect Higgsfield history first and enter the matching provider job ID. This checks and links that job; it does not create another generation.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Shot ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Provider job ID",
+              "fieldType": "text",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "3e275831-e74d-4a25-b732-18499a0c022e",
+      "name": "Shot input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "6feb076e-9947-4b9f-8c2c-c9cd0685a6e5"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/generation/shots/' + encodeURIComponent($json['Shot ID']) + '/reconcile' }}",
+        "options": {
+          "timeout": 120000
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({provider_job_id:$json['Provider job ID']}) }}"
+      },
+      "id": "dad11a3c-7c53-4d4e-afb1-39c5ab43ee71",
+      "name": "Run shot step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Shot input": {
+      "main": [
+        [
+          {
+            "node": "Run shot step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

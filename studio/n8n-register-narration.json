@@ -1,0 +1,75 @@
+{
+  "name": "Content Studio - Register Narration",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Register a narration audio file",
+        "formDescription": "Place your voiceover file in the studio inbox, then enter its filename. The file is copied into the local media catalogue.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Audio filename",
+              "fieldType": "text",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "0d7caa46-f476-4c8a-adcf-b86cbb0814f8",
+      "name": "Business input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "802f366d-fb80-490b-973c-958aa28cab70"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/ingest",
+        "options": {},
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({filename:$json['Audio filename']}) }}"
+      },
+      "id": "7a17aec4-5613-48c6-a06b-90e84bc4bf1e",
+      "name": "Save local review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Business input": {
+      "main": [
+        [
+          {
+            "node": "Save local review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "id": "HnarrationReg001"
+}

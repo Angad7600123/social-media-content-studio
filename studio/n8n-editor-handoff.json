@@ -1,0 +1,77 @@
+{
+  "name": "Content Studio - Create Editor Handoff",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Create an editor handoff",
+        "formDescription": "Enter a finished preview or final export job ID. This creates a ZIP with the timeline, used source clips, captions, audio and rendered video. It can take time and disk space.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Job ID",
+              "fieldType": "text",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "e9215083-290b-4a1a-ae85-eeedd447a126",
+      "name": "Business input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "ac504dd3-7301-408c-93b0-04453b21e04d"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/handoffs",
+        "options": {
+          "timeout": 900000
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-handoff-'+$execution.id,job_id:$json['Job ID']}) }}"
+      },
+      "id": "a9028ba5-e3e4-46ec-b4f7-27f0f8d91659",
+      "name": "Save local review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Business input": {
+      "main": [
+        [
+          {
+            "node": "Save local review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "id": "HeditHandoff0001"
+}

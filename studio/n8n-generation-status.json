@@ -1,0 +1,73 @@
+{
+  "id": "HgenStatus000001",
+  "name": "Content Studio - Check Generated Shot",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Check a generated shot",
+        "formDescription": "Enter a submitted shot ID to retrieve its latest status from Higgsfield.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Shot ID",
+              "fieldType": "text",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "5a5b1223-ebf9-4c49-afda-5458ae9ca221",
+      "name": "Shot input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "85cb3d6b-b97a-451c-be43-f7b7f25180da"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/generation/shots/' + encodeURIComponent($json['Shot ID']) + '/status' }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "08f36bdb-23f2-4b55-8a00-dbae2ace893f",
+      "name": "Run shot step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Shot input": {
+      "main": [
+        [
+          {
+            "node": "Run shot step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
