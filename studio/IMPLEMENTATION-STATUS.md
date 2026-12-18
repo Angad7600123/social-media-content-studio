@@ -106,13 +106,22 @@ provider tests; validate them gradually after accounts and real inputs are ready
   not included; automatic idea ingestion is not yet implemented.
 
 
-## Creative co-director chat prototype
+## Historical creative co-director chat prototype
+
+On 19 December 2026, at the user's request, the workflow was unpublished and archived. Creative control is through the Codex app in this project. See `PHASE-TRACKER.md` for current phase status. The details below describe the retired prototype.
 
 The user chose the quickest n8n chat to test the core interaction before a
 standalone project workspace. The n8n hosted chat and a local Codex chat bridge
-were prepared. The page returned a sign-in redirect, but a real conversation
-has not yet been verified. The chat currently discusses and drafts only; it
+were prepared. The user confirmed that it replied to a real message, though
+the reply took some time. Codex is configured to use GPT-6.2-Sol; the exact
+model used for that individual reply was not independently logged. The chat currently discusses and drafts only; it
 does not execute studio actions, use Notion, generate media or spend credits.
 Messages are kept by session in the local database, with a 12-exchange context
 window; named projects, specialist chats and restored chat history remain
 future work. See `CREATIVE-DIRECTOR-VISION.md` for the user's full direction.
+
+Changes prepared in the workspace but not yet applied to the running worker:
+an opt-in `/notion` prefix to include text from the latest saved, potentially
+stale and truncated top-level Notion snapshot, and timing of future Codex
+calls. The snapshot excludes nested blocks and child pages. These additions
+need a worker restart and a real-use check before they can be described as live.

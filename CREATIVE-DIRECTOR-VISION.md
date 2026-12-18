@@ -46,7 +46,9 @@ The first core interaction should work like this:
 - Which real clips, references, budgets and accounts the user wants to use for specific projects.
 
 
-## First n8n chat prototype
+## Historical n8n chat prototype
+
+On 19 December 2026 the user chose the Codex app in this project instead. The n8n chat workflow was unpublished and archived. The following describes the earlier prototype, not the current interface.
 
 An initial n8n hosted chat has been prepared at
 `http://localhost:5678/webhook/6b920763-3145-41dc-8855-dd90688021f1/chat`.

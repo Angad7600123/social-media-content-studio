@@ -169,8 +169,8 @@ are configuration-specific and the workflow still requires explicit approval
 before generation.
 
 
-## Co-director chat prototype
+## Creative control in Codex
 
-Open the [n8n co-director chat](http://localhost:5678/webhook/6b920763-3145-41dc-8855-dd90688021f1/chat) and sign in to n8n if requested. The chat uses the signed-in Codex CLI to discuss and revise ideas. It does not yet execute studio actions, read Notion, create media, or use Higgsfield credits. The user stays in control of the creative direction.
+Use the Codex app in this project for creative control. The n8n chat workflow was unpublished and archived on 19 December 2026. Existing conversations remain stored; n8n continues to coordinate production workflows.
 
-Completed exchanges are stored locally by n8n session ID; Codex receives up to the last 12 completed exchanges. The hosted page is not yet configured to restore its visible history on reopening, and there are no named project or specialist chats yet. See `CREATIVE-DIRECTOR-VISION.md` for the user's full vision and deferred work.
+Real footage, paid generation and several phase acceptance criteria still need real-world validation.

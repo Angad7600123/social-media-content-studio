@@ -333,8 +333,7 @@ def dashboard():
             ".card h3{margin:0 0 8px}.card p{color:#526078}.action{display:inline-block;background:#2355aa;color:white;padding:9px 14px;border-radius:8px;text-decoration:none}"
             "a{color:#2355aa}.action{color:white}details{margin:18px 0;background:white;border:1px solid #dce2ee;border-radius:12px;padding:14px}summary{cursor:pointer;font-weight:600}li{margin:8px 0}code{overflow-wrap:anywhere}</style></head>"
             "<body><h1>Content Studio</h1><p>Choose what you want to create. Review your work before exporting or using credits.</p>"
-            "<div class='cards'><section class='card'><h3>Creative co-director</h3><p>Talk through an idea and shape it together before creating anything.</p>"
-            "<a class='action' href='http://localhost:5678/webhook/6b920763-3145-41dc-8855-dd90688021f1/chat'>Open creative chat</a></section>"
+            "<div class='cards'><section class='card'><h3>Creative direction</h3><p>Use the Codex app in this project to develop ideas and coordinate work.</p></section>"
             "<section class='card'><h3>Edit my videos</h3><p>Turn clips in your inbox into a preview using the existing n8n workflow.</p>"
             "<a class='action' href='http://127.0.0.1:5678/form/cb938f06-352d-4fa0-8e10-59cf3611c001'>Start an edit</a></section>"
             "<section class='card'><h3>Business explainer</h3><p>Begin with a source record for the claims you want to review.</p>"
@@ -1319,5 +1318,3 @@ app.include_router(make_handoff_router(connect, PROJECTS))
 from studio.notion_import import make_router as make_notion_router
 app.include_router(make_notion_router(connect, lock))
 
-from studio.director_chat import make_router as make_director_router
-app.include_router(make_director_router(connect, lock, lambda messages, schema: codex_plan(messages, [], schema, "collaborative creative reply")))
