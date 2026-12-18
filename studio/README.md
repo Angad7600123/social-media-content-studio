@@ -174,3 +174,5 @@ before generation.
 Use the Codex app in this project for creative control. The n8n chat workflow was unpublished and archived on 19 December 2026. Existing conversations remain stored; n8n continues to coordinate production workflows.
 
 Real footage, paid generation and several phase acceptance criteria still need real-world validation.
+
+For a storyboard, `GET /story/storyboards/{storyboard_id}/production` reports shot candidates, provider and quote IDs, imported media, narration and assembly status together. It makes no selections or provider calls. Real storyboard use remains to be verified.

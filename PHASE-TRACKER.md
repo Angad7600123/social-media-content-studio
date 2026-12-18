@@ -16,3 +16,5 @@ Control is through the Codex app in this project. n8n coordinates production. Th
 | 8. Discovery and publishing | A manual top-level Notion snapshot was captured. | Further discovery later; publishing explicitly deferred by user. |
 
 Do not count prepared adapters or simulated checks as proof of a real end-to-end result. Preserve the user's creative decisions and do not assume the old offline-only proposal still applies.
+
+On 19 December, added `/story/storyboards/{storyboard_id}/production`: Codex or n8n can inspect each storyboard position, generation candidates and their status, imported assets, narration and assembly jobs together. The worker exposes it after restart. It has not yet been exercised with a real storyboard; it does not choose or submit shots. No paid generation has been run.

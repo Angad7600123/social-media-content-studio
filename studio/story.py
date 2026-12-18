@@ -213,6 +213,39 @@ def make_router(connect, lock, run_codex, ingest, inbox):
             raise HTTPException(404, 'Storyboard not found')
         return {'id': row['id'], 'episode_id': row['episode_id'], 'storyboard': json.loads(row['output'])}
 
+    @router.get('/story/storyboards/{storyboard_id}/production')
+    def production_status(storyboard_id: str):
+        """Report existing options and assets without selecting or creating a shot."""
+        with connect() as db:
+            board = db.execute('SELECT episode_id,output FROM storyboards WHERE id=?', (storyboard_id,)).fetchone()
+            if not board:
+                raise HTTPException(404, 'Storyboard not found')
+            episode = db.execute('SELECT series_id,status FROM story_episodes WHERE id=?', (board['episode_id'],)).fetchone()
+            shots = db.execute('SELECT s.id,s.content,s.state,s.quote_id,s.provider_job_id,a.media_id '
+                               'FROM generation_shots s LEFT JOIN generation_assets a ON a.shot_id=s.id '
+                               'ORDER BY s.rowid').fetchall()
+            narrations = db.execute('SELECT id,media_id FROM storyboard_narrations WHERE storyboard_id=? ORDER BY rowid',
+                                    (storyboard_id,)).fetchall()
+            assemblies = db.execute('SELECT a.job_id,j.state FROM story_assemblies a JOIN jobs j ON j.id=a.job_id '
+                                    'WHERE a.storyboard_id=? ORDER BY a.rowid', (storyboard_id,)).fetchall()
+        result = []
+        for number, shot in enumerate(json.loads(board['output'])['shots'], 1):
+            candidates = []
+            for row in shots:
+                content = json.loads(row['content'])
+                if content.get('storyboard_id') == storyboard_id and content.get('shot_number') == number:
+                    candidates.append({'id': row['id'], 'model': content['model'], 'state': row['state'],
+                                       'quote_id': row['quote_id'], 'provider_job_id': row['provider_job_id'],
+                                       'media_id': row['media_id']})
+            result.append({'number': number, 'description': shot['description'],
+                           'duration_seconds': shot['duration_seconds'], 'candidates': candidates})
+        return {'storyboard_id': storyboard_id, 'episode_id': board['episode_id'],
+                'series_id': episode['series_id'] if episode else None,
+                'episode_status': episode['status'] if episode else None,
+                'shots': result, 'narrations': [dict(r) for r in narrations],
+                'assemblies': [dict(r) for r in assemblies],
+                'notice': 'Choose each shot explicitly. Quotes, submissions and assembly require separate actions.'}
+
     @router.get('/story/storyboards/{storyboard_id}/view', response_class=HTMLResponse)
     def view_storyboard(storyboard_id: str):
         stored = get_storyboard(storyboard_id)
