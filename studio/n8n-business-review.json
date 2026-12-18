@@ -62,6 +62,85 @@
         480,
         300
       ]
+    },
+    {
+      "parameters": {
+        "formTitle": "Create a business graphic",
+        "formDescription": "Use an approved source record. Choose a claim or takeaway; review the resulting clip before using it.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Dossier ID",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Graphic kind",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "claim"
+                  },
+                  {
+                    "option": "takeaway"
+                  }
+                ]
+              }
+            },
+            {
+              "fieldLabel": "Claim number (for claim cards)",
+              "fieldType": "number",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "Duration in seconds",
+              "fieldType": "number",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "id": "e2b6ef31-06f2-44f6-8297-6d60ae8ab9cb",
+      "name": "Business graphic input",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        600
+      ],
+      "webhookId": "8d6728c1-adf3-481e-8769-385a1d60680f"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/business/dossiers/' + encodeURIComponent($json['Dossier ID']) + '/graphics' }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'n8n-business-graphic-' + $execution.id,kind:$json['Graphic kind'],claim_number:$json['Graphic kind'] === 'claim' ? Number($json['Claim number (for claim cards)']) : null,duration_seconds:Number($json['Duration in seconds'])}) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "41dad947-6f7d-48e7-a8a3-85150018ab3c",
+      "name": "Render reviewed graphic",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        600
+      ]
     }
   ],
   "connections": {
@@ -75,10 +154,22 @@
           }
         ]
       ]
+    },
+    "Business graphic input": {
+      "main": [
+        [
+          {
+            "node": "Render reviewed graphic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "settings": {
     "executionOrder": "v1"
   },
-  "active": false
+  "active": false,
+  "id": "HbizReview000001"
 }

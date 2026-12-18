@@ -70,7 +70,14 @@ def invoke(args, timeout=90):
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise HTTPException(503, 'Higgsfield command unavailable or timed out') from exc
     if result.returncode:
-        raise HTTPException(502, f'Higgsfield command exited with code {result.returncode}; check sign-in, model access and settings')
+        error_text = (result.stderr or '').lower()
+        category = next((label for text, label in (
+            ('unauthorized', 'authorization rejected'), ('forbidden', 'access forbidden'),
+            ('insufficient', 'insufficient credits or access'), ('timed out', 'provider request timed out'),
+            ('unknown flag', 'unsupported parameter'), ('invalid', 'invalid input or provider response'),
+            ('network', 'network error'), ('connection', 'connection error')) if text in error_text),
+            'provider error; details not retained')
+        raise HTTPException(502, f'Higgsfield command exited with code {result.returncode}: {category}')
     try:
         return json.loads(result.stdout)
     except ValueError as exc:

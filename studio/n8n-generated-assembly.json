@@ -3,8 +3,8 @@
   "nodes": [
     {
       "parameters": {
-        "formTitle": "Assemble generated story shots",
-        "formDescription": "Choose one imported generation-shot ID for each storyboard shot, in order. Optional narration must be registered first. Review the preview before final export.",
+        "formTitle": "Assemble selected story shots",
+        "formDescription": "Enter one source per storyboard shot in order: generation:<shot ID> or media:<media ID>. Existing unprefixed generation-shot IDs still work. Review the preview before export.",
         "formFields": {
           "values": [
             {
@@ -13,7 +13,7 @@
               "requiredField": true
             },
             {
-              "fieldLabel": "Generation shot IDs in order",
+              "fieldLabel": "Shot sources in order",
               "fieldType": "textarea",
               "requiredField": true
             },
@@ -62,11 +62,11 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://127.0.0.1:8765/story/assemblies/from-generated",
+        "url": "http://127.0.0.1:8765/story/assemblies/from-selections",
         "sendBody": true,
         "contentType": "raw",
         "rawContentType": "application/json",
-        "body": "={{ JSON.stringify({request_id:'n8n-generated-assembly-' + $execution.id,storyboard_id:$json['Storyboard ID'],shot_ids:$json['Generation shot IDs in order'].split(String.fromCharCode(10)).map(s=>s.trim()).filter(Boolean),narration_media_id:$json['Narration media ID (optional)'] || null,transition:$json['Transition']}) }}",
+        "body": "={{ JSON.stringify({request_id:'n8n-generated-assembly-' + $execution.id,storyboard_id:$json['Storyboard ID'],shots:$json['Shot sources in order'].split(String.fromCharCode(10)).map(s=>s.trim()).filter(Boolean).map(s=>s.startsWith('media:') ? {media_id:s.slice(6).trim()} : {generation_shot_id:s.startsWith('generation:') ? s.slice(11).trim() : s}),narration_media_id:$json['Narration media ID (optional)'] || null,transition:$json['Transition']}) }}",
         "options": {}
       },
       "id": "a919885a-2650-4b39-89bc-fc337d142bb9",

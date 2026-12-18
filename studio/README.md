@@ -179,4 +179,8 @@ For a storyboard, `GET /story/storyboards/{storyboard_id}/production` reports sh
 
 Business graphics: after a human approves a source dossier, `POST /business/dossiers/{id}/graphics` can create a vertical claim card or takeaway card as an analysed media clip. Each request records the dossier, chosen claim and resulting media ID; factual review is still the user's responsibility. `GET` on the same path lists results. The clip can be explicitly selected for an edit. The initial design is a static text card, not an auto-generated chart or animated diagram.
 
+The existing business review workflow also offers [Create a business graphic](http://127.0.0.1:5678/form/8d6728c1-adf3-481e-8769-385a1d60680f); the source-review form remains available. The form was published and is reachable, but has not yet been exercised with a real approved source dossier.
+
 Mixed story sources: `POST /story/assemblies/from-selections` accepts ordered `shots`, each containing exactly one `media_id` (local or externally rendered video) or `generation_shot_id` (a downloaded provider shot associated with that storyboard position). It checks clip availability and duration, records generation provenance, and sends the assembly to the existing review/export flow. Narration is optional. It does not select content, trigger generation, or approve an export.
+
+The existing [story assembly form](http://127.0.0.1:5678/form/2c12f247-7a4f-4f37-b06a-ec7023190377) was updated to accept one `media:<media ID>` or `generation:<shot ID>` per line; unprefixed IDs continue to mean generation shots. The form is reachable, but mixed-source assembly is not yet verified with real assets.
