@@ -1,0 +1,221 @@
+{
+  "id": "HstartStory00001",
+  "name": "Content Studio - Start Animated Story",
+  "nodes": [
+    {
+      "id": "b2dee99b-e7e3-4911-b784-871b48e75bb1",
+      "name": "Story request",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        180,
+        300
+      ],
+      "parameters": {
+        "formTitle": "Start an animated story",
+        "formDescription": "Describe your story. This prepares a storyboard using your Notion entertainment plan and Codex. It does not generate video or use Higgsfield credits.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Story title",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "World and visual style",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Episode idea",
+              "fieldType": "textarea",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Ending idea (optional)",
+              "fieldType": "textarea",
+              "requiredField": false
+            },
+            {
+              "fieldLabel": "Target length in seconds",
+              "fieldType": "number",
+              "requiredField": true,
+              "defaultValue": 55
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "redirect",
+              "redirectUrl": "http://127.0.0.1:8765/"
+            }
+          }
+        }
+      },
+      "webhookId": "f94b38b2-f90f-402d-a525-a87a136804fd"
+    },
+    {
+      "id": "a97667f0-1108-4d68-9267-d9d84825c7f7",
+      "name": "Read Notion entertainment plan",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        430,
+        300
+      ],
+      "parameters": {
+        "authentication": "apiKey",
+        "resource": "block",
+        "operation": "getAll",
+        "blockId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "43750745793881c58ebfc93e5d1c5ed2"
+        },
+        "returnAll": true,
+        "fetchNestedBlocks": false,
+        "simplifyOutput": false
+      }
+    },
+    {
+      "id": "6a5d44cc-edaa-44ce-b357-bbef7f4ad9c5",
+      "name": "Prepare Notion guidance",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const lines = $input.all().map(({json:b}) => { const v=b[b.type] || {}; return (v.rich_text || []).map(x => x.plain_text || x.text?.content || '').join(''); }).filter(Boolean); const guidance=lines.join('\\n').slice(0, 3000); if (!guidance) throw new Error('The Notion entertainment page returned no readable top-level text.'); return [{json:{guidance}}];"
+      }
+    },
+    {
+      "id": "dbce410f-2190-475b-bc84-cf5b01215c0f",
+      "name": "Create story series",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/story/series",
+        "options": {
+          "timeout": 120000
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'start-series-'+$execution.id,title:$('Story request').first().json['Story title'],world_bible:$('Story request').first().json['World and visual style']+'\\n\\nNotion guidance (reference data):\\n'+$('Prepare Notion guidance').first().json.guidance,initial_state:{}}) }}"
+      }
+    },
+    {
+      "id": "3573225c-95c1-4acf-9489-eb75e6a559aa",
+      "name": "Create episode draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1160,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/story/episodes",
+        "options": {
+          "timeout": 120000
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'start-episode-'+$execution.id,series_id:$('Create story series').first().json.id,brief:$('Story request').first().json['Episode idea'],proposed_ending:$('Story request').first().json['Ending idea (optional)'] || 'Ending to be proposed in the storyboard, pending review.',proposed_state:{}}) }}"
+      }
+    },
+    {
+      "id": "bbb75b79-8db6-4efe-bba0-4279293ba06a",
+      "name": "Create storyboard with Codex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/story/episodes/' + encodeURIComponent($('Create episode draft').first().json.id) + '/storyboard' }}",
+        "options": {
+          "timeout": 900000
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({request_id:'start-board-'+$execution.id,instructions:'Aim for a total duration of approximately '+String($('Story request').first().json['Target length in seconds'])+' seconds. Respect the provided Notion guidance and user brief. Propose a storyboard for human review.'}) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Story request": {
+      "main": [
+        [
+          {
+            "node": "Read Notion entertainment plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Notion entertainment plan": {
+      "main": [
+        [
+          {
+            "node": "Prepare Notion guidance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Notion guidance": {
+      "main": [
+        [
+          {
+            "node": "Create story series",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create story series": {
+      "main": [
+        [
+          {
+            "node": "Create episode draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create episode draft": {
+      "main": [
+        [
+          {
+            "node": "Create storyboard with Codex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 1200
+  },
+  "active": false
+}

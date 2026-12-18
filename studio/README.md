@@ -167,3 +167,10 @@ Higgsfield CLI access is authenticated. The first selected model is
 `seedance_2_0_mini`; the shot forms default to a 9:16 aspect ratio. Estimates
 are configuration-specific and the workflow still requires explicit approval
 before generation.
+
+
+## Co-director chat prototype
+
+Open the [n8n co-director chat](http://localhost:5678/webhook/6b920763-3145-41dc-8855-dd90688021f1/chat) and sign in to n8n if requested. The chat uses the signed-in Codex CLI to discuss and revise ideas. It does not yet execute studio actions, read Notion, create media, or use Higgsfield credits. The user stays in control of the creative direction.
+
+Completed exchanges are stored locally by n8n session ID; Codex receives up to the last 12 completed exchanges. The hosted page is not yet configured to restore its visible history on reopening, and there are no named project or specialist chats yet. See `CREATIVE-DIRECTOR-VISION.md` for the user's full vision and deferred work.

@@ -1,0 +1,94 @@
+{
+  "id": "HdirectorChat001",
+  "name": "Content Studio - Creative Co-director Chat",
+  "nodes": [
+    {
+      "id": "e289e3e0-9cbf-4ef0-9770-18bead56bbb8",
+      "name": "Creative chat",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "6b920763-3145-41dc-8855-dd90688021f1",
+      "parameters": {
+        "public": true,
+        "mode": "hostedChat",
+        "authentication": "n8nUserAuth",
+        "initialMessages": "Hi! I\u2019m your creative co-director. What would you like to make or explore?",
+        "options": {
+          "responseMode": "lastNode",
+          "loadPreviousSession": "notSupported",
+          "title": "Creative co-director",
+          "subtitle": "Discuss ideas, ask questions, and refine a draft together.",
+          "inputPlaceholder": "Tell me what you\u2019re thinking...",
+          "allowedOrigins": "http://localhost:5678,http://127.0.0.1:5678"
+        }
+      }
+    },
+    {
+      "id": "d08ca8d7-f3e5-4c9d-a6e4-7627f9ae3471",
+      "name": "Ask co-director",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/director/chat",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({session_id:$json.sessionId,request_id:'n8n-chat-'+$execution.id,message:$json.chatInput}) }}",
+        "options": {
+          "timeout": 900000
+        }
+      }
+    },
+    {
+      "id": "d21a0955-60f4-4a4e-8e08-9752a55ba559",
+      "name": "Return reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "jsCode": "return [{json:{output:$json.output}}];"
+      }
+    }
+  ],
+  "connections": {
+    "Creative chat": {
+      "main": [
+        [
+          {
+            "node": "Ask co-director",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask co-director": {
+      "main": [
+        [
+          {
+            "node": "Return reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 1200
+  },
+  "active": false
+}

@@ -104,3 +104,15 @@ provider tests; validate them gradually after accounts and real inputs are ready
   and saved the credential directly in n8n. A manual read-only execution saved
   a local snapshot of 183 top-level blocks. Nested blocks and child pages are
   not included; automatic idea ingestion is not yet implemented.
+
+
+## Creative co-director chat prototype
+
+The user chose the quickest n8n chat to test the core interaction before a
+standalone project workspace. The n8n hosted chat and a local Codex chat bridge
+were prepared. The page returned a sign-in redirect, but a real conversation
+has not yet been verified. The chat currently discusses and drafts only; it
+does not execute studio actions, use Notion, generate media or spend credits.
+Messages are kept by session in the local database, with a 12-exchange context
+window; named projects, specialist chats and restored chat history remain
+future work. See `CREATIVE-DIRECTOR-VISION.md` for the user's full direction.

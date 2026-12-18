@@ -14,3 +14,8 @@ not create commits automatically. Workflows edited in the n8n editor live in
 n8n's local database, so export the updated workflow to its corresponding
 `studio/n8n-*.json` file, review it for embedded secrets or personal data, and
 then commit the reviewed change. The live database and credentials are excluded.
+
+The [creative director vision](CREATIVE-DIRECTOR-VISION.md) records the user’s preferred collaboration model and future project workspace.
+
+
+The first n8n [co-director chat](http://localhost:5678/webhook/6b920763-3145-41dc-8855-dd90688021f1/chat) is a discussion-only prototype. It does not yet control the production pipeline from the conversation.

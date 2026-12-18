@@ -1,5 +1,7 @@
 """Local story continuity for n8n; no model or provider calls."""
 import json
+import html
+from urllib.parse import urlencode
 import os
 import shutil
 import subprocess
@@ -9,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -209,6 +212,24 @@ def make_router(connect, lock, run_codex, ingest, inbox):
         if not row:
             raise HTTPException(404, 'Storyboard not found')
         return {'id': row['id'], 'episode_id': row['episode_id'], 'storyboard': json.loads(row['output'])}
+
+    @router.get('/story/storyboards/{storyboard_id}/view', response_class=HTMLResponse)
+    def view_storyboard(storyboard_id: str):
+        stored = get_storyboard(storyboard_id)
+        board = stored['storyboard']
+        shots = []
+        for number, shot in enumerate(board['shots'], 1):
+            query = urlencode({'Storyboard ID': storyboard_id, 'Shot number': number})
+            shots.append(f'<article><h2>Shot {number} · {shot["duration_seconds"]:g} seconds</h2>'
+                         f'<p>{html.escape(shot["description"])}</p>'
+                         f'<p><strong>Narration:</strong> {html.escape(shot["narration"] or "None specified")}</p>'
+                         f'<details><summary>Visual prompt</summary><p>{html.escape(shot["visual_prompt"])}</p></details>'
+                         f'<p><a class="action" href="http://127.0.0.1:5678/form/9536736f-a61c-440f-9b36-42f31125a03e?{query}">Prepare this shot</a></p></article>')
+        return ('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<title>Review storyboard</title><style>body{font:16px system-ui;background:#f5f7fb;color:#172339;max-width:820px;margin:40px auto;padding:0 20px;line-height:1.55}article{background:white;border:1px solid #dce2ee;border-radius:12px;padding:18px;margin:14px 0}a{color:#2355aa}.action{display:inline-block;padding:9px 14px;background:#2355aa;color:white;border-radius:8px;text-decoration:none}summary{cursor:pointer}h2{font-size:19px}</style></head><body>'
+                '<p><a href="/">← Back to studio</a></p><h1>' + html.escape(board['title']) + '</h1><p>' + html.escape(board['summary']) + '</p>'
+                '<p>Review the storyboard. Preparing a shot creates a draft only; generation requires a separate credit quote and your approval.</p>'
+                + ''.join(shots) + '</body></html>')
 
     @router.get('/story/voices')
     def voices():

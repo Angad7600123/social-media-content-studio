@@ -294,7 +294,7 @@ def dashboard():
                     f'<a href="/jobs/{row["id"]}/files/planned-narration.srt">Planned narration text</a>'
                     if row["id"] in assembly_ids else "")
                  if row["state"] in ("needs_review", "completed") else "")
-        approve = (f'<button onclick="approveJob(\'{row["id"]}\')">Approve preview</button>'
+        approve = (f'<a href="http://127.0.0.1:5678/form/9e6f3b12-07d4-4a17-889a-bd27976645e2?Job%20ID={row["id"]}">Approve for export</a>'
                    if row["state"] == "needs_review" else "")
         progress = (f'{html.escape(row["stage"])} ({row["current"]}/{row["total"]})'
                     if row["stage"] and row["state"] in ("analyzing", "editing", "exporting", "planning", "reviewing") else "")
@@ -311,7 +311,7 @@ def dashboard():
         for row in media)
     story_items = "".join(f'<li><a href="/story/series/{r["id"]}">{html.escape(r["title"])}</a> <code>{r["id"]}</code> version {r["version"]}</li>' for r in series)
     episode_items = "".join(f'<li><a href="/story/episodes/{r["id"]}">Episode {r["id"]}</a> <code>{r["id"]}</code> {r["status"]}</li>' for r in episodes)
-    storyboard_items = "".join(f'<li><a href="/story/storyboards/{r["id"]}">{html.escape(json.loads(r["output"])["title"])}</a> <code>{r["id"]}</code></li>' for r in storyboards)
+    storyboard_items = "".join(f'<li><a href="/story/storyboards/{r["id"]}/view">{html.escape(json.loads(r["output"])["title"])}</a> <code>{r["id"]}</code></li>' for r in storyboards)
     notion_items = "".join(f'<li><a href="/notion/snapshots/{r["id"]}">Notion page snapshot</a> <code>{html.escape(r["page_id"])}</code> {html.escape(r["created_at"])}</li>' for r in notion_snapshots)
     handoff_items = "".join(f'<li><a href="/handoffs/{r["id"]}/file">Download editor handoff</a> for job <code>{r["job_id"]}</code></li>' for r in handoffs)
     narration_items = "".join(f'<li><a href="/media/{r["media_id"]}/file">Listen to narration</a> '
@@ -326,9 +326,22 @@ def dashboard():
         f'<code>{r["id"]}</code> {html.escape(r["state"])} '
         f'{provider_status(r)}</li>'
         for r in shots)
-    return ("<!doctype html><html><head><title>Local Content Studio</title></head>"
-            "<body><h1>Local Content Studio</h1>"
-            "<h2>Start or continue a workflow</h2><ul>"
+    return ("<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><title>Content Studio</title>"
+            "<style>body{font:16px system-ui;background:#f5f7fb;color:#172339;max-width:1050px;margin:40px auto;padding:0 20px;line-height:1.5}"
+            ".cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:20px 0}"
+            ".card{background:white;border:1px solid #dce2ee;border-radius:14px;padding:20px}"
+            ".card h3{margin:0 0 8px}.card p{color:#526078}.action{display:inline-block;background:#2355aa;color:white;padding:9px 14px;border-radius:8px;text-decoration:none}"
+            "a{color:#2355aa}.action{color:white}details{margin:18px 0;background:white;border:1px solid #dce2ee;border-radius:12px;padding:14px}summary{cursor:pointer;font-weight:600}li{margin:8px 0}code{overflow-wrap:anywhere}</style></head>"
+            "<body><h1>Content Studio</h1><p>Choose what you want to create. Review your work before exporting or using credits.</p>"
+            "<div class='cards'><section class='card'><h3>Creative co-director</h3><p>Talk through an idea and shape it together before creating anything.</p>"
+            "<a class='action' href='http://localhost:5678/webhook/6b920763-3145-41dc-8855-dd90688021f1/chat'>Open creative chat</a></section>"
+            "<section class='card'><h3>Edit my videos</h3><p>Turn clips in your inbox into a preview using the existing n8n workflow.</p>"
+            "<a class='action' href='http://127.0.0.1:5678/form/cb938f06-352d-4fa0-8e10-59cf3611c001'>Start an edit</a></section>"
+            "<section class='card'><h3>Business explainer</h3><p>Begin with a source record for the claims you want to review.</p>"
+            "<a class='action' href='http://127.0.0.1:5678/form/656464bd-c469-4473-81bb-cbd603959f2f'>Add sources</a></section></div>"
+            "<h2>Storyboards to review</h2><ul>" + (storyboard_items or "<li>No storyboards yet.</li>") + "</ul>"
+            "<h2>Recent video jobs</h2><ul>" + ("".join(items) or "<li>No video jobs yet.</li>") + "</ul>"
+            "<details><summary>Advanced steps and connections</summary><p>These existing workflows support the main paths and can be opened when needed.</p><ul>"
             '<li><a href="http://127.0.0.1:5678/form/357f4eba-ec57-476f-b241-188b514f808a">Analyse a video clip</a></li>'
             '<li><a href="http://127.0.0.1:5678/form/a8b9c3d0-43b9-4bda-86bb-b27038a287d3">Plan an edit with Codex or a local model</a></li>'
             '<li><a href="http://127.0.0.1:5678/form/e19c0293-080f-4568-b0a0-1da27670efc7">Create a story series</a></li>'
@@ -352,27 +365,8 @@ def dashboard():
             '<li><a href="http://127.0.0.1:5678/form/2c12f247-7a4f-4f37-b06a-ec7023190377">Assemble a storyboard from generated shots</a></li>'
             '<li><a href="http://127.0.0.1:5678/form/9e6f3b12-07d4-4a17-889a-bd27976645e2">Approve a preview for export</a></li>'
             '<li><a href="http://127.0.0.1:5678/form/ac504dd3-7301-408c-93b0-04453b21e04d">Create an editor handoff</a></li>'
-            "</ul><h2>Quick clip preview</h2><p>Put videos in the local inbox, then list their filenames below.</p>"
-            "<form id='job'><label>Filenames, one per line<br><textarea id='files' required></textarea></label>"
-            "<p><label>Seconds per clip <input id='seconds' type='number' value='3' min='0.5' max='60' step='0.5'></label></p>"
-            "<p><label>Transition <select id='transition'><option value='cut'>Cut</option><option value='fade'>Fade</option></select></label></p>"
-            "<button type='submit'>Create preview</button></form><p id='message'></p><h2>Recent jobs</h2><ul>"
-            + "".join(items) + "</ul><h2>Creative plans</h2><ul>" + plan_items +
-            "</ul><h2>Story series</h2><ul>" + story_items + "</ul><h2>Story episodes</h2><ul>" + episode_items + "</ul><h2>Storyboards</h2><ul>" + storyboard_items + "</ul><h2>Generated narration</h2><ul>" + narration_items + "</ul><h2>Business source reviews</h2><ul>" + dossier_items + "</ul><h2>Generation shots</h2><ul>" + shot_items + "</ul><h2>Notion snapshots</h2><ul>" + notion_items + "</ul><h2>Editor handoffs</h2><ul>" + handoff_items + "</ul><h2>Local media</h2><ul>" + media_items + """</ul><script>
-document.querySelector('#job').onsubmit = async (event) => {
-  event.preventDefault();
-  const body = {request_id: crypto.randomUUID(), files: document.querySelector('#files').value.split('\\n').map(x => x.trim()).filter(Boolean),
-    max_seconds_per_clip: Number(document.querySelector('#seconds').value), transition: document.querySelector('#transition').value};
-  const response = await fetch('/production', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-  const data = await response.json();
-  document.querySelector('#message').textContent = response.ok ? 'Job started. Refresh this page to see progress.' : JSON.stringify(data.detail);
-  if (response.ok) setTimeout(() => location.reload(), 1500);
-};
-async function approveJob(id) {
-  const response = await fetch('/jobs/' + id + '/approve', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({notes:''})});
-  if (response.ok) location.reload(); else alert('Approval failed');
-}
-</script></body></html>""")
+            "</ul></details><details><summary>More project records</summary><h2>Creative plans</h2><ul>" + plan_items +
+            "</ul><h2>Story series</h2><ul>" + story_items + "</ul><h2>Story episodes</h2><ul>" + episode_items + "</ul><h2>Generated narration</h2><ul>" + narration_items + "</ul><h2>Business source reviews</h2><ul>" + dossier_items + "</ul><h2>Generation shots</h2><ul>" + shot_items + "</ul><h2>Notion snapshots</h2><ul>" + notion_items + "</ul><h2>Editor handoffs</h2><ul>" + handoff_items + "</ul><h2>Local media</h2><ul>" + media_items + "</ul></details></body></html>")
 
 
 @app.post("/ingest")
@@ -1324,3 +1318,6 @@ app.include_router(make_handoff_router(connect, PROJECTS))
 
 from studio.notion_import import make_router as make_notion_router
 app.include_router(make_notion_router(connect, lock))
+
+from studio.director_chat import make_router as make_director_router
+app.include_router(make_director_router(connect, lock, lambda messages, schema: codex_plan(messages, [], schema, "collaborative creative reply")))
