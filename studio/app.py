@@ -121,6 +121,9 @@ with connect() as db:
 class Ingest(BaseModel):
     filename: str
 
+class ImportLocalMedia(BaseModel):
+    path: str = Field(min_length=1, max_length=2048)
+
 
 class Clip(BaseModel):
     media_id: str
@@ -134,6 +137,9 @@ class EditRequest(BaseModel):
     transition: Literal["cut", "fade"] = "cut"
     revision_notes: str = Field(default="", max_length=5000)
     narration_media_id: str | None = Field(default=None, min_length=1, max_length=128)
+    narration_start: float = Field(default=0, ge=0, le=3600, allow_inf_nan=False)
+    narration_gain: float = Field(default=1, ge=0, le=2, allow_inf_nan=False)
+    source_audio_gain: float = Field(default=1, ge=0, le=2, allow_inf_nan=False)
 
 
 class RenderPlanOptions(BaseModel):
@@ -432,6 +438,20 @@ def ingest(body: Ingest):
     source = (INBOX / body.filename).resolve()
     if not source.is_relative_to(INBOX) or not source.is_file():
         raise HTTPException(400, "Choose a file within the local inbox")
+    return ingest_local_file(source)
+
+
+@app.post('/media/import-local')
+def import_local_media(body: ImportLocalMedia):
+    source = Path(body.path).resolve()
+    if not source.is_relative_to(CONTENT_ROOT) or not source.is_file():
+        raise HTTPException(400, 'Choose a local file inside the content folder')
+    if source.suffix.lower() not in ('.mp4', '.mov', '.m4v', '.mkv', '.webm', '.wav', '.mp3', '.m4a'):
+        raise HTTPException(400, 'Unsupported media file type')
+    return ingest_local_file(source)
+
+
+def ingest_local_file(source):
     digest = hashlib.sha256()
     with source.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -978,7 +998,7 @@ def transcribe(media_id: str):
     return {"id": media_id, "language": language.language, "segments": result}
 
 
-def validate_voiceover(db, media_id, clips):
+def validate_voiceover(db, media_id, clips, start=0):
     if not media_id:
         return
     narration = db.execute("SELECT stored_path FROM media WHERE id=?", (media_id,)).fetchone()
@@ -992,8 +1012,8 @@ def validate_voiceover(db, media_id, clips):
             duration = container.duration / av.time_base
     except Exception as exc:
         raise HTTPException(422, "Voiceover must contain readable audio with a known duration") from exc
-    if duration > sum(c.end - c.start for c in clips) + 0.05:
-        raise HTTPException(422, "The voiceover is longer than the edit")
+    if start + duration > sum(c.end - c.start for c in clips) + 0.05:
+        raise HTTPException(422, "The voiceover and its start time extend beyond the edit")
 
 
 def job_voiceover(db, job_id):
@@ -1006,6 +1026,28 @@ def job_voiceover(db, job_id):
     return json.loads(story["manifest"]).get("narration_media_id") if story else None
 
 
+def inspect_render(path, expected_seconds):
+    """Check the rendered file before exposing it as a preview."""
+    import av
+    with av.open(str(path)) as container:
+        if not container.streams.video or not container.streams.audio or not container.duration:
+            raise ValueError('Rendered preview is missing video, audio or duration')
+        video = container.streams.video[0]
+        audio = container.streams.audio[0]
+        duration = container.duration / av.time_base
+        if (video.width, video.height) != (1080, 1920):
+            raise ValueError('Rendered preview is not the expected vertical resolution')
+        if abs(duration - expected_seconds) > 0.25:
+            raise ValueError('Rendered preview duration does not match its edit plan')
+        if video.codec_context.name != 'h264' or audio.codec_context.name != 'aac':
+            raise ValueError('Rendered preview has unexpected codecs')
+        return {'duration_seconds': duration, 'expected_seconds': expected_seconds,
+                'width': video.width, 'height': video.height,
+                'video_codec': video.codec_context.name, 'audio_codec': audio.codec_context.name,
+                'audio_sample_rate': audio.rate,
+                'notice': 'Technical checks only; creative and audio quality require review.'}
+
+
 def render(job_id, clips, transition="cut", final=False):
     folder = project_dir(job_id)
     folder.mkdir(parents=True, exist_ok=True)
@@ -1015,10 +1057,15 @@ def render(job_id, clips, transition="cut", final=False):
         with connect() as db:
             db.execute("UPDATE jobs SET state=? WHERE id=?", ("exporting" if final else "editing", job_id))
             narration_id = job_voiceover(db, job_id)
+            stored_request = json.loads(db.execute('SELECT request FROM jobs WHERE id=?', (job_id,)).fetchone()['request'])
+            narration_start = stored_request.get('narration_start', 0)
+            narration_gain = stored_request.get('narration_gain', 1)
+            source_audio_gain = stored_request.get('source_audio_gain', 1)
         import opentimelineio as otio
         (folder / "edit-plan.json").write_text(
             json.dumps({"version": 1, "transition": transition,
-                        "narration_media_id": narration_id,
+                        "narration_media_id": narration_id, "narration_start": narration_start,
+                        "narration_gain": narration_gain, "source_audio_gain": source_audio_gain,
                         "clips": [clip.model_dump() for clip in clips]}, indent=2),
             encoding="utf-8")
         timeline = otio.schema.Timeline(name=job_id)
@@ -1092,6 +1139,25 @@ def render(job_id, clips, transition="cut", final=False):
                        "-c:a", "aac", "-ar", "48000", "-ac", "2", str(segment)]
             subprocess.run(command, check=True, capture_output=True, timeout=600)
             segments.append(segment)
+        if narration_id:
+            import av
+            narration_path = media_path(narration_id)
+            with av.open(str(narration_path)) as voice_file:
+                voice_duration = voice_file.duration / av.time_base
+            narration_track = otio.schema.Track(name='Narration', kind=otio.schema.TrackKind.Audio)
+            if narration_start:
+                narration_track.append(otio.schema.Gap(source_range=otio.opentime.TimeRange(
+                    otio.opentime.RationalTime(0, 30), otio.opentime.RationalTime(narration_start * 30, 30))))
+            narration_track.append(otio.schema.Clip(
+                name=narration_path.name,
+                media_reference=otio.schema.ExternalReference(target_url=narration_path.as_uri()),
+                source_range=otio.opentime.TimeRange(otio.opentime.RationalTime(0, 30),
+                                                    otio.opentime.RationalTime(voice_duration * 30, 30))))
+            remaining = elapsed - narration_start - voice_duration
+            if remaining > 0:
+                narration_track.append(otio.schema.Gap(source_range=otio.opentime.TimeRange(
+                    otio.opentime.RationalTime(0, 30), otio.opentime.RationalTime(remaining * 30, 30))))
+            timeline.tracks.append(narration_track)
         otio.adapters.write_to_file(timeline, str(folder / "timeline.otio"))
         def srt_time(seconds):
             ms = round(seconds * 1000)
@@ -1128,8 +1194,9 @@ def render(job_id, clips, transition="cut", final=False):
                         "-c", "copy", str(staged_output)], check=True, capture_output=True, timeout=600)
         if narration_id:
             mixed_output = attempt / ("mixed-" + output.name)
-            filters = (f"[0:a:0]apad,atrim=duration={elapsed}[base];"
-                       f"[1:a:0]apad,atrim=duration={elapsed}[voice];"
+            delay_ms = round(narration_start * 1000)
+            filters = (f"[0:a:0]volume={source_audio_gain},apad,atrim=duration={elapsed}[base];"
+                       f"[1:a:0]volume={narration_gain},adelay={delay_ms}:all=1,apad,atrim=duration={elapsed}[voice];"
                        "[base][voice]amix=inputs=2:normalize=0,alimiter=limit=0.95[mix]")
             subprocess.run([ffmpeg(), "-y", "-i", str(staged_output), "-i", str(media_path(narration_id)),
                             "-filter_complex", filters, "-map", "0:v:0", "-map", "[mix]",
@@ -1137,10 +1204,21 @@ def render(job_id, clips, transition="cut", final=False):
                            check=True, capture_output=True, timeout=600)
             staged_output.unlink()
             staged_output = mixed_output
+        elif source_audio_gain != 1:
+            mixed_output = attempt / ("mixed-" + output.name)
+            subprocess.run([ffmpeg(), "-y", "-i", str(staged_output), '-filter:a',
+                            f'volume={source_audio_gain},alimiter=limit=0.95', '-c:v', 'copy',
+                            '-c:a', 'aac', str(mixed_output)], check=True, capture_output=True, timeout=600)
+            staged_output.unlink()
+            staged_output = mixed_output
+        technical = inspect_render(staged_output, elapsed)
+        (folder / 'technical-review.json').write_text(json.dumps(technical, indent=2), encoding='utf-8')
         os.replace(staged_output, output)
         with connect() as db:
             db.execute("UPDATE jobs SET state=?,output=? WHERE id=?",
                        ("completed" if final else "needs_review", str(output), job_id))
+            db.execute("INSERT OR REPLACE INTO job_progress VALUES (?,?,?,?)",
+                       (job_id, 'Export ready' if final else 'Preview ready', len(clips), len(clips)))
         try:
             for segment in segments:
                 segment.unlink(missing_ok=True)
@@ -1160,7 +1238,7 @@ def create_job(body: EditRequest, tasks: BackgroundTasks):
     with lock, connect() as db:
         previous = db.execute("SELECT id,request FROM jobs WHERE request_id=?", (body.request_id,)).fetchone()
         if previous:
-            if json.loads(previous["request"]) != json.loads(data):
+            if EditRequest.model_validate_json(previous["request"]).model_dump(exclude_none=True) != body.model_dump(exclude_none=True):
                 raise HTTPException(409, "Request ID already used for different input")
             return {"id": previous["id"], "existing": True}
         for clip in body.clips:
@@ -1170,7 +1248,7 @@ def create_job(body: EditRequest, tasks: BackgroundTasks):
                 raise HTTPException(400, "Analyze every clip before creating an edit")
             if clip.end <= clip.start or clip.end > analysis["duration"] + 0.05:
                 raise HTTPException(400, "Clip range is outside the media duration")
-        validate_voiceover(db, body.narration_media_id, body.clips)
+        validate_voiceover(db, body.narration_media_id, body.clips, body.narration_start)
         job_id = str(uuid.uuid4())
         db.execute("INSERT INTO jobs(id,request_id,state,request) VALUES (?,?,?,?)",
                    (job_id, body.request_id, "queued", data))
@@ -1317,7 +1395,7 @@ def preview(job_id: str):
 @app.get("/jobs/{job_id}/files/{name}")
 def project_file(job_id: str, name: str):
     get_job(job_id)
-    if name not in ("timeline.otio", "captions.srt", "edit-plan.json", "planned-narration.srt"):
+    if name not in ("timeline.otio", "captions.srt", "edit-plan.json", "planned-narration.srt", "technical-review.json"):
         raise HTTPException(404, "File not found")
     path = project_dir(job_id) / name
     if not path.is_file():
@@ -1388,13 +1466,19 @@ def revise(job_id: str, body: EditRequest, tasks: BackgroundTasks, clear_voiceov
     if clear_voiceover and body.narration_media_id:
         raise HTTPException(422, "Choose either a replacement voiceover or remove the current voiceover")
     with connect() as db:
-        row = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
+        row = db.execute("SELECT state,request FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Job not found")
         if row["state"] not in ("needs_review", "completed", "failed"):
             raise HTTPException(409, "Wait until the current job finishes")
         if not clear_voiceover and not body.narration_media_id:
             body = body.model_copy(update={"narration_media_id": job_voiceover(db, job_id)})
+        previous_settings = json.loads(row['request'])
+        preserved = {name: previous_settings[name] for name in
+                     ('narration_start', 'narration_gain', 'source_audio_gain')
+                     if name not in body.model_fields_set and name in previous_settings}
+        if preserved:
+            body = body.model_copy(update=preserved)
     result = create_job(body, tasks)
     if result["id"] == job_id:
         raise HTTPException(409, "A revision needs a new request ID")

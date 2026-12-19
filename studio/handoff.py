@@ -77,11 +77,14 @@ def make_router(connect, projects):
                 otio.adapters.write_to_file(timeline, str(timeline_temp))
                 with tempfile.NamedTemporaryFile(prefix='handoff-', suffix='.tmp', dir=folder, delete=False) as temporary:
                     temp_path = Path(temporary.name)
+                has_narration_track = any(track.name == 'Narration' for track in timeline.tracks)
                 manifest = {'version': 1, 'job_id': body.job_id, 'state': job['state'],
                             'media': [{'id': m['id'], 'original_name': m['name'], 'sha256': m['sha256'], 'path': mapping[Path(m['stored_path']).resolve().as_uri()]} for m in media],
                             'notes': ['Timeline is OpenTimelineIO with relative media paths; compatibility varies by editor.',
-                                      'Original clip audio is in the timeline; supplied narration is included as a separate file.',
-                                      'Fades and captions may need to be recreated; preview/final MP4 contains rendered effects.']}
+                                      ('Original clip audio and narration are in the timeline; the narration source is also included.'
+                                       if has_narration_track else
+                                       'Original clip audio is in the timeline; supplied narration, if any, is included as a separate file.'),
+                                      'Fades, captions and audio gain adjustments may need to be recreated; preview/final MP4 contains the rendered mix.']}
                 with zipfile.ZipFile(temp_path, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
                     archive.write(timeline_temp, 'timeline.otio')
                     archive.write(edit_path, 'edit-plan.json')

@@ -45,6 +45,9 @@ class NarrationRequest(BaseModel):
     voice: str = Field(min_length=1, max_length=200)
     rate: int = Field(default=0, ge=-5, le=5)
 
+class LocalNarrationRequest(NarrationRequest):
+    text: str = Field(min_length=1, max_length=12000)
+
 class StoryboardRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=128)
     instructions: str = Field(default='', max_length=4000)
@@ -92,6 +95,10 @@ def make_router(connect, lock, run_codex, ingest, inbox):
         );
         CREATE TABLE IF NOT EXISTS storyboard_narrations (
             id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, storyboard_id TEXT NOT NULL,
+            input TEXT NOT NULL, media_id TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS local_narrations (
+            id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL,
             input TEXT NOT NULL, media_id TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS storyboards (
@@ -279,6 +286,42 @@ try { $names = @($s.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name })
             return {'voices': names}
         except ValueError as exc:
             raise HTTPException(502, 'Windows returned an invalid voice list') from exc
+
+    @router.post('/narrations/local')
+    def narrate_text(body: LocalNarrationRequest):
+        """Speak supplied text verbatim using an installed voice; no provider call."""
+        payload = body.model_dump_json()
+        with tts_lock:
+            with connect() as db:
+                previous = db.execute('SELECT id,input,media_id FROM local_narrations WHERE request_id=?',
+                                      (body.request_id,)).fetchone()
+            if previous:
+                if json.loads(previous['input']) != json.loads(payload):
+                    raise HTTPException(409, 'Request ID already used for different narration')
+                return {'id': previous['id'], 'media_id': previous['media_id'], 'existing': True}
+            temp_name = None
+            try:
+                with tempfile.NamedTemporaryFile(prefix='narration-', suffix='.wav', dir=inbox, delete=False) as temp:
+                    temp_name = temp.name
+                script = r"""$ErrorActionPreference='Stop'
+[Console]::InputEncoding=[System.Text.UTF8Encoding]::new()
+Add-Type -AssemblyName System.Speech
+$data = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+try { $s.SelectVoice([string]$data.voice); $s.Rate=[int]$data.rate; $s.SetOutputToWaveFile([string]$data.path); $s.Speak([string]$data.text) } finally { $s.Dispose() }
+"""
+                run_speech_script(script, {'voice': body.voice, 'rate': body.rate,
+                                           'path': temp_name, 'text': body.text})
+                item = ingest(Path(temp_name).name)
+                narration_id = str(uuid.uuid4())
+                with connect() as db:
+                    db.execute('INSERT INTO local_narrations VALUES (?,?,?,?)',
+                               (narration_id, body.request_id, payload, item['id']))
+                return {'id': narration_id, 'media_id': item['id'], 'existing': False,
+                        'notice': 'Local synthetic voice; listen before approval.'}
+            finally:
+                if temp_name:
+                    Path(temp_name).unlink(missing_ok=True)
 
     @router.post('/story/storyboards/{storyboard_id}/narration')
     def narrate(storyboard_id: str, body: NarrationRequest):

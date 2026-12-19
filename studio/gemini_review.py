@@ -14,6 +14,20 @@ class GeminiReview(BaseModel):
     observations: list[VisualObservation] = Field(min_length=1, max_length=100)
 
 
+def provider_schema():
+    """Keep provider constraints small; enforce the full contract after parsing."""
+    fields = {
+        'asset_id': {'type': 'string'}, 'asset_version': {'type': 'string'},
+        'shot_id': {'type': 'string'}, 'timestamp_seconds': {'type': 'number'},
+        'observed': {'type': 'string'}, 'expected': {'type': 'string'},
+        'mismatch': {'type': 'string'}, 'confidence': {'type': 'number'},
+        'severity': {'type': 'string', 'enum': ['none', 'minor', 'blocking', 'uncertain']},
+    }
+    return {'type': 'object', 'properties': {'observations': {'type': 'array',
+            'items': {'type': 'object', 'properties': fields, 'required': list(fields)}}},
+            'required': ['observations']}
+
+
 def review_video(video: bytes, *, model: str, api_key: str, asset_id: str,
                  asset_sha256: str, shot_id: str, expected: str, authorized: bool,
                  transport=urlopen):
@@ -35,7 +49,7 @@ def review_video(video: bytes, *, model: str, api_key: str, asset_id: str,
     body = {'model': model, 'input': [{'type': 'text', 'text': prompt},
             {'type': 'video', 'data': base64.b64encode(video).decode('ascii'), 'mime_type': 'video/mp4'}],
             'response_format': {'type': 'text', 'mime_type': 'application/json',
-                                'schema': GeminiReview.model_json_schema()}}
+                                'schema': provider_schema()}}
     request = Request('https://generativelanguage.googleapis.com/v1beta/interactions',
                       data=json.dumps(body).encode('utf-8'), method='POST',
                       headers={'Content-Type': 'application/json', 'x-goog-api-key': api_key})
@@ -43,7 +57,15 @@ def review_video(video: bytes, *, model: str, api_key: str, asset_id: str,
         with transport(request, timeout=180) as response:
             result = json.load(response)
     except HTTPError as exc:
-        raise RuntimeError(f'Gemini returned HTTP {exc.code}; review the request before retrying') from None
+        try:
+            error = json.loads(exc.read(16384)).get('error', {})
+            message = error.get('message', '') if isinstance(error, dict) else ''
+            if not isinstance(message, str):
+                message = ''
+            message = message.replace(api_key, '[redacted]')[:1000]
+        except (ValueError, OSError):
+            message = ''
+        raise RuntimeError(f'Gemini returned HTTP {exc.code}' + (f': {message}' if message else '')) from None
     except (URLError, TimeoutError) as exc:
         raise RuntimeError('Gemini request failed or timed out; check usage before retrying') from None
     if result.get('status') != 'completed':

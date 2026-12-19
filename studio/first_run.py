@@ -25,6 +25,7 @@ def main():
     parser.add_argument('--model', required=True, help='Approved Gemini video-understanding model ID')
     parser.add_argument('--approved-sha256', required=True, help='Fingerprint of the synthetic clip reviewed for this request')
     parser.add_argument('--confirm-live', action='store_true', help='Only use after explicit approval of both model calls and clip transfer')
+    parser.add_argument('--draft-stdin', action='store_true', help='Use an existing JSON draft from standard input instead of calling Codex')
     args = parser.parse_args()
     worker = 'http://127.0.0.1:8765'
     project_id = quote(args.project_id, safe='')
@@ -63,10 +64,20 @@ def main():
             db.execute('INSERT INTO first_run_attempts(request_id,status) VALUES (?,?)', (args.request_id, 'started'))
         except sqlite3.IntegrityError:
             raise ValueError('This request was already started. Inspect its project and provider usage before any retry.') from None
-    draft = request('POST', worker + '/creative-draft', {'brief': args.brief})
+    if args.draft_stdin:
+        draft = json.load(sys.stdin)
+        if not isinstance(draft, dict) or not isinstance(draft.get('expected_visual'), str):
+            raise ValueError('Existing draft must include expected_visual')
+    else:
+        draft = request('POST', worker + '/creative-draft', {'brief': args.brief})
+    print(json.dumps({'stage': 'draft_completed', 'draft': draft}, ensure_ascii=False), flush=True)
+    with closing(sqlite3.connect(database, timeout=30)) as db, db:
+        db.execute('UPDATE first_run_attempts SET status=? WHERE request_id=?', ('gemini_started', args.request_id))
     review = review_video(video, model=args.model, api_key=api_key, asset_id=args.media_id,
                           asset_sha256=fingerprint, shot_id='first-run-shot',
                           expected=draft['expected_visual'], authorized=True)
+    print(json.dumps({'stage': 'review_completed', 'observations':
+                      [item.model_dump() for item in review.observations]}, ensure_ascii=False), flush=True)
     batch = request('POST', worker + '/projects/' + project_id + '/visual-observations',
                     {'request_id': args.request_id + '-review', 'project_version': project['version'],
                      'observations': [item.model_dump() for item in review.observations]})
