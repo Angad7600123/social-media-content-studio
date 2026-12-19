@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import re
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -112,18 +113,21 @@ def run():
             detected = subprocess.run([sys.executable, '-B', '-m', 'studio.phone_media.private_entry',
                 'scenes', *scope], env=env, check=True, capture_output=True, text=True, timeout=90)
             assert isinstance(json.loads(detected.stdout)['scenes'], int)
-            created = subprocess.run([sys.executable, '-B', '-m', 'studio.project_entry', 'create',
-                '--request-id', 'phone-synthetic-project', '--title', 'Synthetic test',
-                '--profile', 'personal'], env=env, check=True, capture_output=True, text=True, timeout=30)
-            project = json.loads(created.stdout)
-            edit_file = phone / 'synthetic-edit.json'
-            edit_file.write_text(json.dumps({'request_id': 'synthetic-edit',
-                'clips': [{'media_id': media['id'], 'start': 0, 'end': 1.5}],
-                'transition': 'cut', 'source_audio_gain': 1.0}), encoding='utf-8')
-            edit = subprocess.run([sys.executable, '-B', '-m', 'studio.project_entry',
-                'edit', project['id'], str(edit_file)], env=env, check=True,
-                capture_output=True, text=True, timeout=180)
-            job = json.loads(edit.stdout)
+            with TestClient(dashboard) as client:
+                page = client.get('/phone-media')
+                token = re.search(r"const token='([^']+)'", page.text).group(1)
+                headers = {'Origin': 'http://127.0.0.1:8765', 'X-Phone-Token': token}
+                created = client.post('/phone-media/editor/project', headers=headers,
+                    json={'title': 'Synthetic test', 'profile': 'personal', 'brief': 'Synthetic fixture'})
+                assert created.status_code == 200, created.text
+                project = created.json()
+                response = client.post('/phone-media/editor/edit', headers={
+                    'Origin': 'http://127.0.0.1:8765', 'X-Phone-Token': token},
+                    json={'device': scope[0], 'volume': scope[1], 'media_id': scope[2],
+                          'revision': scope[3], 'project_id': project['id'],
+                          'start': 0, 'end': 1.5, 'transition': 'cut'})
+                assert response.status_code == 200, response.text
+                job = response.json()
             for _ in range(120):
                 state = call('GET', 'http://127.0.0.1:8767/jobs/' + job['id'])
                 if state['state'] in ('needs_review', 'failed'):

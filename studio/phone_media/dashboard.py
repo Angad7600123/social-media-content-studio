@@ -12,6 +12,8 @@ import time
 import tempfile
 import http.client
 import json
+import uuid
+import math
 from pathlib import Path
 from urllib.parse import urlencode
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -65,6 +67,17 @@ def make_router(content_root):
 
     class Event(Analyse):
         name: str = Field(max_length=200)
+
+    class ClipEdit(Analyse):
+        project_id: str = Field(min_length=36, max_length=36)
+        start: float
+        end: float
+        transition: str = 'cut'
+
+    class PrivateProject(BaseModel):
+        title: str = Field(min_length=1, max_length=200)
+        profile: str = Field(max_length=20)
+        brief: str = Field(default='', max_length=20000)
 
     class Session(BaseModel):
         address: str = Field(min_length=7, max_length=15)
@@ -154,6 +167,17 @@ def make_router(content_root):
                 media_id = html.escape(item['studio_media_id'], quote=True)
                 scene_items = ''.join(f'<li><a href="http://127.0.0.1:8767/media/{media_id}/file#t={float(scene["start"]):.3f}">'
                                       f'{float(scene["start"]):.1f}s–{float(scene["end"]):.1f}s</a></li>' for scene in scenes)
+            edit_controls = ''
+            if item['studio_media_id']:
+                media_id = html.escape(item['studio_media_id'], quote=True)
+                edit_controls = (f'<details><summary>Choose a video range</summary>'
+                                 f'<video controls preload="metadata" width="280" src="http://127.0.0.1:8767/media/{media_id}/file"></video>'
+                                 '<p>Enter an existing private project ID and the chosen source times in seconds.</p>'
+                                 '<input data-project placeholder="Private project ID">'
+                                 '<input data-start type="number" min="0" step="0.1" placeholder="Start">'
+                                 '<input data-end type="number" min="0" step="0.1" placeholder="End">'
+                                 '<select data-transition><option value="cut">Cut</option><option value="fade">Fade to black</option></select>'
+                                 '<button type="button" data-edit="1">Create preview</button><span class="edit-message"></span></details>')
             cards.append(f'<li {attributes}><strong>{name}</strong> · {folder}{preview}<br>{description}'
                          f'<br>Tags {html.escape(item["tags"] or "none")} · Event {html.escape(item["event_name"] or "unassigned")} · {html.escape(profile)} usage {html.escape(item["usage_status"])}'
                          f'<br>Status {html.escape(item["review"] or "pending")} '
@@ -162,6 +186,7 @@ def make_router(content_root):
                          (f'<details><summary>Local speech transcript</summary><ul>{speech}</ul></details>' if speech else '') +
                          (f'<details><summary>Detected scenes</summary><p>Inspect playback before editing.</p><ul>{scene_items}</ul></details>' if scene_items else '') +
                          source_link +
+                         edit_controls +
                          f'<details><summary>Original transfer identity</summary>'
                          f'<p>Device <code>{html.escape(str(item["device"]))}</code><br>'
                          f'Volume <code>{html.escape(str(item["volume"]))}</code><br>'
@@ -224,6 +249,7 @@ def make_router(content_root):
                 "<span id='autostart-info'></span>"
                 "<p>Paired devices</p><ul>" + (paired_items or '<li>None</li>') + "</ul>"
                 "<p><button type='button' id='start-editor'>Start private editor</button>"
+                "<button type='button' id='create-project'>Create private project</button>"
                 "<span id='editor-info'></span></p>"
                 "<p>Import a preview bundle saved in the content folder.</p>"
                 "<input id='bundle-path' placeholder='Full path to preview ZIP' size='45'>"
@@ -372,6 +398,18 @@ def make_router(content_root):
                       headers:{'X-Phone-Token':token}});
                     info.textContent=response.ok ? ' Private editor ready.' : ' Could not start the private editor.';
                 });
+                document.getElementById('create-project').addEventListener('click', async () => {
+                    const title=prompt('Project title'); if (!title) return;
+                    const profile=prompt('Account: personal or business'); if (!profile) return;
+                    const brief=prompt('Goal, feel, approximate length, and whether you want narration') || '';
+                    const info=document.getElementById('editor-info');
+                    const response=await fetch('/phone-media/editor/project', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({title,profile,brief})});
+                    if (!response.ok) {info.textContent=' Could not create the private project.';return;}
+                    const project=await response.json();
+                    info.textContent=' Private project ID: '+project.id;
+                });
                 document.querySelectorAll('button[data-prepare],button[data-clean-stage]').forEach(b => b.addEventListener('click', async () => {
                     const row=b.closest('li'), d=row.dataset, message=row.querySelector('.message');
                     const cleanup=b.hasAttribute('data-clean-stage');
@@ -395,6 +433,34 @@ def make_router(content_root):
                       {method:'POST', headers:{'Content-Type':'application/json','X-Phone-Token':token},
                        body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision})});
                     message.textContent=response.ok ? ' Finished. Reload to view.' : ' Local processing unavailable.';
+                }));
+                document.querySelectorAll('button[data-edit]').forEach(b => b.addEventListener('click', async () => {
+                    const row=b.closest('li'), panel=b.closest('details'), d=row.dataset;
+                    const project_id=panel.querySelector('[data-project]').value;
+                    const start=Number(panel.querySelector('[data-start]').value);
+                    const end=Number(panel.querySelector('[data-end]').value);
+                    const transition=panel.querySelector('[data-transition]').value;
+                    const message=panel.querySelector('.edit-message');
+                    if (!project_id || !panel.querySelector('[data-start]').value || !panel.querySelector('[data-end]').value || end<=start) {
+                        message.textContent=' Enter a project and valid times.'; return;
+                    }
+                    if (!confirm('Send this selected range to the private editor for a preview?')) return;
+                    message.textContent=' Starting preview…';
+                    const response=await fetch('/phone-media/editor/edit', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,
+                        revision:d.revision,project_id,start,end,transition})});
+                    if (!response.ok) {message.textContent=' Could not start the preview.';return;}
+                    const result=await response.json();
+                    message.textContent=' Job '+result.id+'. ';
+                    const link=document.createElement('a');
+                    link.href='http://127.0.0.1:8767/jobs/'+encodeURIComponent(result.id);
+                    link.textContent='Check status';
+                    message.appendChild(link);
+                    const preview=document.createElement('a');
+                    preview.href='http://127.0.0.1:8767/jobs/'+encodeURIComponent(result.id)+'/preview';
+                    preview.textContent=' Open preview when ready';
+                    message.appendChild(preview);
                 }));</script>""")
 
     @router.get('/phone-media/candidates', response_class=HTMLResponse)
@@ -830,6 +896,28 @@ def make_router(content_root):
             editor_process = None
             raise HTTPException(503, 'Private editor unavailable')
 
+    @router.post('/phone-media/editor/project')
+    def create_private_project(body: PrivateProject, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        if body.profile not in ('personal', 'business') or not editor_ready():
+            raise HTTPException(400, 'Choose a personal or business project and start the editor')
+        try:
+            env = os.environ.copy()
+            env['STUDIO_PHONE_MEDIA_PRIVATE'] = '1'
+            result = subprocess.run([sys.executable, '-B', '-m', 'studio.project_entry', 'create',
+                '--request-id', 'phone-' + uuid.uuid4().hex, '--title', body.title,
+                '--profile', body.profile, '--brief', body.brief], env=env,
+                cwd=str(Path(__file__).resolve().parents[2]), capture_output=True,
+                text=True, encoding='utf-8', errors='replace', timeout=30,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            if result.returncode:
+                raise ValueError('Project creation failed')
+            return json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            raise HTTPException(503, 'Private editor unavailable') from None
+
     def run_private_action(action, body):
         if not editor_ready():
             raise HTTPException(503, 'Start the private editor first')
@@ -875,6 +963,56 @@ def make_router(content_root):
                 or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
             raise HTTPException(403, 'Invalid request')
         return run_private_action('scenes', body)
+
+    @router.post('/phone-media/editor/edit')
+    def edit_private(body: ClipEdit, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        try:
+            if str(uuid.UUID(body.project_id)) != body.project_id:
+                raise ValueError('Invalid project')
+            if not math.isfinite(body.start) or not math.isfinite(body.end) or body.start < 0 or body.end <= body.start:
+                raise ValueError('Invalid range')
+            if body.transition not in ('cut', 'fade'):
+                raise ValueError('Invalid transition')
+            catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+            transfer = catalogue.get_transfer(body.device, body.volume, body.media_id, body.revision)
+            if not transfer['studio_media_id'] or not editor_ready():
+                raise ValueError('Prepared video or editor unavailable')
+            from .private_entry import managed_record
+            if managed_record(root, transfer['studio_media_id'])[1] != transfer['sha256']:
+                raise ValueError('Managed original changed')
+            from studio.project_entry import request as studio_request
+            media = studio_request('GET', 'http://127.0.0.1:8767/media/' +
+                                   transfer['studio_media_id'] + '/analysis')
+            if body.end > float(media['duration']) + 0.05:
+                raise ValueError('Range exceeds source duration')
+            folder = (root / 'Edits').resolve()
+            if not folder.is_relative_to(root.resolve()):
+                raise ValueError('Invalid edit folder')
+            folder.mkdir(parents=True, exist_ok=True)
+            identifier = uuid.uuid4().hex
+            path = folder / (identifier + '.json')
+            edit = {'request_id': 'phone-' + identifier,
+                    'clips': [{'media_id': transfer['studio_media_id'], 'start': body.start, 'end': body.end}],
+                    'transition': body.transition}
+            with path.open('x', encoding='utf-8') as output:
+                json.dump(edit, output)
+            env = os.environ.copy()
+            env['STUDIO_PHONE_MEDIA_PRIVATE'] = '1'
+            env['PHONE_MEDIA_CONTENT_ROOT'] = str(content_root)
+            result = subprocess.run([sys.executable, '-B', '-m', 'studio.project_entry', 'edit',
+                                     body.project_id, str(path)], env=env,
+                                    cwd=str(Path(__file__).resolve().parents[2]), capture_output=True,
+                                    text=True, encoding='utf-8', errors='replace', timeout=150,
+                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            if result.returncode:
+                raise ValueError('Private edit unavailable')
+            job = json.loads(result.stdout)
+            return {'id': job['id']}
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
+            raise HTTPException(409, 'Private edit could not be started') from None
 
     @router.get('/phone-media/frame')
     def frame(device: str, volume: str, media_id: str, sample_time: float):

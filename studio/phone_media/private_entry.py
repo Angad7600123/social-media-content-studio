@@ -5,6 +5,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from urllib.parse import quote
 from studio.project_entry import request
 from pathlib import Path
@@ -13,7 +14,7 @@ from .transfer import digest_file, stage_original
 
 def managed_record(phone_root, media_id):
     database = phone_root / 'Metadata' / 'PrivateStudio' / 'studio.sqlite'
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db:
         row = db.execute('SELECT stored_path,sha256 FROM media WHERE id=?', (media_id,)).fetchone()
     if not row:
         raise ValueError('Private Studio media record is unavailable')
