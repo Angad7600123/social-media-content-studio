@@ -11,7 +11,7 @@ Run from the checkout using the existing Python environment. The Android app let
 .\.venv313\Scripts\python.exe -m studio.phone_media.cli clear-expired-previews
 ```
 
-The bundle stores unknown capture dates. Such items are held by the storage report. Selecting files with the system picker does not identify their original folder, so items are marked Selected and no assumption is made about Google Photos backup. Expired cached previews are removed during import or by the manual command. The report never deletes phone media.
+Capture dates are included when the provider exposes them. Unknown dates are held by the storage report. Selecting files with the system picker does not identify their original folder, so items are marked Selected and no assumption is made about Google Photos backup. Expired cached previews are removed during import or by the manual command. The report never deletes phone media.
 
 To expose the preliminary page, set `STUDIO_PHONE_MEDIA_ENABLED=1` in the environment before starting the local worker and visit `http://127.0.0.1:8765/phone-media`. The page imports preview bundles from the content folder, records review and backup checks, and can request a description from the local model. The existing launcher needs a restart to load changed code. Leave the worker on loopback. Do not enable this on a public network.
 

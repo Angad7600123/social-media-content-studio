@@ -3,7 +3,7 @@
 Branch: codex/phone-media-studio
 
 - Separate SQLite catalogue supports selected metadata, folder filtering, revision-aware invalidation, protection, tags, review notes, evidence and an age report. The opt-in Studio page imports manually selected preview bundles, records review and evidence, and offers local single-frame descriptions.
-- Foreground Android app selects individual items and writes a preview bundle. The local CLI imports that bundle. A debug APK built successfully with Gradle and the local SDK at `android/phone-companion/app/build/outputs/apk/debug/app-debug.apk`. Installation and actual S23 access have not been performed.
+- Foreground Android app selects individual items and writes a preview bundle, using stable installation-specific item IDs and capture dates where the picker exposes them. The local CLI or Studio page imports that bundle. A debug APK rebuilt successfully with Gradle and the local SDK at `android/phone-companion/app/build/outputs/apk/debug/app-debug.apk`. Installation and actual S23 access have not been performed.
 - Local staging verifies a caller-supplied SHA-256. It does not establish that Android supplied original bytes and is not integrated with managed media.
 - Check A passed: `.venv313\Scripts\python.exe -B -m studio.phone_media.check_a`.
 - Check B passed for local staging only: `.venv313\Scripts\python.exe -B -m studio.phone_media.check_b`. The plan's managed-import portion remains unverified. Check C remains pending.

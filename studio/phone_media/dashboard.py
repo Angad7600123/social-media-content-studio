@@ -50,7 +50,16 @@ def make_router(content_root):
             if frames:
                 query = urlencode({'device': item['device'], 'volume': item['volume'],
                                    'media_id': item['media_id'], 'sample_time': frames[0]['sample_time']})
-                preview = f"<br><img src='/phone-media/frame?{html.escape(query, quote=True)}' width='180' alt='Selected preview'>"
+                preview = f"<br><img loading='lazy' src='/phone-media/frame?{html.escape(query, quote=True)}' width='180' alt='Selected preview'>"
+                if len(frames) > 1:
+                    all_frames = []
+                    for frame in frames:
+                        frame_query = urlencode({'device': item['device'], 'volume': item['volume'],
+                                                 'media_id': item['media_id'], 'sample_time': frame['sample_time']})
+                        all_frames.append(f"<figure><img loading='lazy' width='160' src='/phone-media/frame?"
+                                          f"{html.escape(frame_query, quote=True)}' alt='Sampled frame'>"
+                                          f"<figcaption>Requested at {frame['sample_time']:.1f}s</figcaption></figure>")
+                    preview += '<details><summary>Sampled frames</summary><p>Samples may miss moments between frames.</p>' + ''.join(all_frames) + '</details>'
             attributes = ' '.join(f'data-{key}="{html.escape(str(item[key]), quote=True)}"'
                                   for key in ('device', 'volume', 'media_id', 'revision'))
             buttons = ''.join(f'<button type="button" data-decision="{decision}">{label}</button> '
