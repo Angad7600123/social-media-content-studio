@@ -1442,6 +1442,9 @@ app.include_router(make_project_router(connect, lock, EditRequest, create_job))
 from studio.review_contracts import make_router as make_visual_review_router
 app.include_router(make_visual_review_router(connect, lock))
 
+from studio.story_revisions import make_router as make_story_revision_router
+app.include_router(make_story_revision_router(connect, lock))
+
 from studio.handoff import make_router as make_handoff_router
 app.include_router(make_handoff_router(connect, project_dir))
 
