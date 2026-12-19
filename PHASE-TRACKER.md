@@ -2,6 +2,14 @@
 
 Updated 19 December 2026. The original plan is in `n8n Social Media Automation Plan.md`; newer user decisions supersede its initial assumptions.
 
+## Latest real-video test
+
+Google Flow generated a five-second vertical Omni 1.2 Flash clip of a person walking while lightning strikes in the distance. The user approved up to 15 Flow credits for the test. An earlier, different prompt was blocked and Google reported a refund. The completed clip has a visible Google watermark. It was downloaded and imported manually; Flow is not connected to n8n for automatic generation.
+
+The imported clip was submitted through the existing n8n mixed-source assembly form and produced job `68072fb9-1584-470d-b477-2376ef0a9e83` in `needs_review`. Its local preview is `C:\Users\singh\Documents\n8n\studio-data\projects\68072fb9-1584-470d-b477-2376ef0a9e83\preview.mp4`. This establishes one real imported clip through assembly to preview, not automated Google generation, multiple-source assembly, an approved export, or the complete entertainment pipeline.
+
+Google AI Studio onboarding on the selected Pro account requested acceptance of terms and an eligibility declaration before creating a free API key. API access and billing for video generation remain unverified; the Flow subscription and credits do not establish API billing. No Google API generation or API spend has been authorized.
+
 Control is through the Codex app in this project. n8n coordinates production. The standalone n8n chat was unpublished and archived. The user directs and approves creative choices; paid Higgsfield generation requires approval of the specific quote. Publishing is deferred. Cloud use for creative context is allowed. Lumen is not an implementation target.
 
 | Phase | Current state | Remaining acceptance work |
@@ -21,10 +29,10 @@ On 19 December, added `/story/storyboards/{storyboard_id}/production`: Codex or 
 
 Business: approved dossier claims or takeaways can now become vertical text-card video assets in the existing media catalogue. A local graphic render and ingest check passed; a real explainer and source review remain outstanding. These cards are not charts or diagrams.
 
-Entertainment: an explicit mixed-source assembly endpoint accepts local/external-rendered media alongside downloaded generation shots while retaining provenance for provider shots. It uses the existing preview and approval flow. Actual mixed-source assembly and provider output remain unverified. For the lightning test, the user approved a 5-credit quote and n8n attempted submission, but the worker received no usable job ID and marked the request reconciliation-required. The provider CLI subsequently showed an empty job list, a balance of 10 credits and no new transaction. Do not blindly resubmit; reconcile the uncertain attempt first. No completed video has been confirmed.
+Entertainment: an explicit mixed-source assembly endpoint accepts local/external-rendered media alongside downloaded generation shots while retaining provenance for provider shots. It uses the existing preview and approval flow. A single manually imported Flow clip has now reached preview as described above; an actual multi-source assembly remains unverified. For the earlier Higgsfield lightning test, the user approved a 5-credit quote and n8n attempted submission, but the worker received no usable job ID and marked the request reconciliation-required. The provider CLI subsequently showed an empty job list, a balance of 10 credits and no new transaction. Do not blindly resubmit; reconcile the uncertain attempt first.
 
 The user checked that no lightning video appeared and approved one retry at 5 credits. That retry also returned no job ID (CLI exit code 3); the provider still listed no video and showed 10 credits with no new transaction. Both attempts remain reconciliation-required; no third submission is authorized. Provider stderr was not retained, so the underlying cause is not established.
 
 Follow-up: the connected Higgsfield account reports the free plan. On 19 December the provider's [pricing information](https://higgsfield.ai/pricing.md) listed Seedance 2.0 Mini access with Starter and stated free-generation allowances are website-only. This is a plausible access limitation, not a confirmed diagnosis of the discarded error. The website also displayed a US availability restriction for this model; the cause and applicability to the user's account are not confirmed. Do not circumvent regional restrictions or assume an upgrade will resolve the failure.
 
-The two existing n8n workflows were updated and republished, without adding workflows. The new business graphic form, mixed-source assembly form and original business review form returned HTTP 200. Real end-to-end use of those forms remains unverified.
+The two existing n8n workflows were updated and republished, without adding workflows. The new business graphic form, mixed-source assembly form and original business review form returned HTTP 200. The mixed-source assembly form was subsequently used to create the single-clip Flow preview described above; business use and a multi-source assembly remain unverified.

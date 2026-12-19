@@ -2,6 +2,14 @@
 
 Checked 19 December 2026. Prices, account access, region restrictions and model availability can change. Confirm the exact request before generation; a quote is not a successful generation.
 
+## Test outcome and Google API route
+
+The user's Pro account generated one five-second, 720p vertical Omni 1.2 Flash Flow clip showing a person walking with distant lightning. The approved allowance was up to 15 Flow credits. The clip has a visible watermark and was manually downloaded and imported into n8n's local assembly path; the resulting preview awaits review. This does not establish automated Flow integration or API access.
+
+The [Google Omni API documentation](https://aistudio.google.com/docs/omni) describes asynchronous Gemini Omni video generation through the Gemini Developer API. The [API pricing page](https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash) lists separately billed API usage; a Flow subscription and Flow credits are not API credits. Google AI Studio requested an eligibility declaration and acceptance of terms before creating a free key on the selected account. Whether a billing-enabled project and the necessary model access exist remains unverified. No API spending has been approved.
+
+Any eventual adapter needs an explicit per-request user approval, a clearly labelled cost estimate rather than a guaranteed cap, secure credential handling, durable provider job tracking, and reconciliation rather than automatic resubmission after an uncertain request. Large video responses and credentials should stay out of n8n execution logs. Confirm current model availability and pricing before implementing or submitting requests.
+
 ## Google Flow: low-cost manual test
 
 The signed-in Google account showed 50 daily Flow credits, and its account panel stated visible watermarking is required in its detected region. [Google's credit guide](https://support.google.com/flow/answer/16526234) says non-Ultra users can use Veo 3.1 Lite for 10 credits per 4-, 6- or 8-second 720p generation. Eligibility and current cost must be checked on the actual screen. Google says free users can be restricted at peak times.
@@ -18,7 +26,7 @@ The account reports free plan and 10 credits. Two attempts at an approved 5-cred
 
 ## Selection and approval
 
-For the current lightning test, Google Flow is a potential free-account website route. For automated Seedance generation, fal is a candidate, subject to account and payment setup and a separate exact-cost approval. Neither alternative has been validated end to end in this studio. Preserve provider/model choices per shot and never silently reroute or spend on another provider.
+For automated Seedance generation, fal is a candidate, subject to account and payment setup and a separate cost approval. Flow has been used manually for one imported clip, but neither provider has been validated as an automated end-to-end generation route in this studio. Preserve provider/model choices per shot and never silently reroute or spend on another provider.
 
 ## Model comparison, 19 December 2026
 

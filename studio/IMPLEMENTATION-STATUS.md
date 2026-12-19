@@ -1,5 +1,11 @@
 # Studio implementation status
 
+## Latest update, 19 December 2026
+
+A user-approved Google Flow test produced a five-second vertical video showing a person walking while lightning appears in the distance. It was downloaded and imported manually and has a visible Google watermark. The existing n8n assembly form produced local job `68072fb9-1584-470d-b477-2376ef0a9e83`, with a preview awaiting review at `C:\Users\singh\Documents\n8n\studio-data\projects\68072fb9-1584-470d-b477-2376ef0a9e83\preview.mp4`. This proves a single real imported clip can reach preview; automated Google generation, combining multiple sources, final approval and export remain unverified. Later sections are historical where they differ from this update.
+
+Flow credits are separate from the Google Gemini Developer API. Google AI Studio requires the user to review its eligibility declaration and terms before creating a free API key; API billing and model access have not been verified. No paid API run has been authorized. See `VIDEO-PROVIDER-OPTIONS.md` and `PHASE-TRACKER.md` for current provider details and remaining work.
+
 Updated 17 December 2026.
 
 ## Working and tested
