@@ -4,6 +4,8 @@ A Windows-based n8n studio for planning, editing and producing social-media vide
 
 See [implementation status](studio/IMPLEMENTATION-STATUS.md) for what is implemented and what still needs verification. [Studio setup and usage](studio/README.md) documents the local workflows and their limitations.
 
+The [remaining pipeline plan](PIPELINE-REMAINING-PLAN.md) gives the build order and completion criteria for personal editing, business explainers, and entertainment production.
+
 The repository tracks source, configuration-free workflow exports and documentation. Local media, output videos, model weights, databases, runtime environments, tokens and other account credentials are excluded. It is not a backup of those files. Some check scripts require a locally supplied synthetic speech fixture and model files.
 
 
