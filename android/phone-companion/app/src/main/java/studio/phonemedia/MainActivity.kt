@@ -1,12 +1,14 @@
 package studio.phonemedia
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
+import android.content.pm.PackageManager
 import android.provider.OpenableColumns
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -36,6 +38,7 @@ import java.util.zip.ZipOutputStream
 
 class MainActivity : Activity() {
     private val selected = mutableListOf<Uri>()
+    private val selectedRevisions = mutableMapOf<Uri, String>()
     private lateinit var status: TextView
     private val deviceId by lazy {
         val preferences = getSharedPreferences("phone_media", MODE_PRIVATE)
@@ -117,6 +120,47 @@ class MainActivity : Activity() {
                 }, 2)
             }
         })
+        panel.addView(Button(this).apply {
+            text = "Send one selected original"
+            setOnClickListener {
+                if (selected.size != 1) { status.text = "Choose exactly one item."; return@setOnClickListener }
+                val uri = selected.single()
+                val revision = selectedRevisions[uri]
+                if (revision == null) {
+                    status.text = "First send a preview for this selection to establish its revision."
+                    return@setOnClickListener
+                }
+                val host = address.text.toString().trim()
+                val pin = fingerprint.text.toString().trim().lowercase()
+                val token = code.text.toString().trim()
+                if (!host.matches(Regex("[0-9.]+:[0-9]{1,5}")) ||
+                    !pin.matches(Regex("[a-f0-9]{64}")) || token.length < 32) {
+                    status.text = "Enter the new original-transfer session details."
+                    return@setOnClickListener
+                }
+                if (checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setMessage("Android requires media location permission to request original photo bytes including location metadata. Grant it only if you want to send the selected original.")
+                        .setPositiveButton("Request permission") { _, _ ->
+                            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_MEDIA_LOCATION), 4)
+                        }.setNegativeButton("Cancel", null).show()
+                    return@setOnClickListener
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setMessage("Send the selected original to the laptop? It may contain location and other metadata.")
+                    .setPositiveButton("Send original") { _, _ ->
+                        status.text = "Checking and sending the selected original…"
+                        Thread {
+                            try {
+                                sendOriginal(host, pin, token, uri, revision)
+                                runOnUiThread { code.setText(""); status.text = "Selected original sent. The phone copy is unchanged." }
+                            } catch (e: Exception) {
+                                runOnUiThread { status.text = "Original transfer failed. The original may be unavailable or the selection may have changed." }
+                            }
+                        }.start()
+                    }.setNegativeButton("Cancel", null).show()
+            }
+        })
         setContentView(ScrollView(this).apply { addView(panel) })
     }
 
@@ -126,6 +170,7 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK || data == null) return
         if (requestCode == 1) {
             selected.clear()
+            selectedRevisions.clear()
             data.clipData?.let { clips -> for (i in 0 until clips.itemCount) selected.add(clips.getItemAt(i).uri) }
             if (selected.isEmpty()) data.data?.let { selected.add(it) }
             status.text = "${selected.size} items selected. Save a preview bundle when ready."
@@ -145,8 +190,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sendBundle(host: String, pin: String, token: String, file: java.io.File) {
-        require(file.length() in 1L..100_000_000L)
+    private fun openPinned(host: String, pin: String, path: String): HttpsURLConnection {
         val parts = host.split(":")
         require(parts.size == 2 && parts[1].toInt() in 1..65535)
         val address = InetAddress.getByName(parts[0])
@@ -165,19 +209,76 @@ class MainActivity : Activity() {
             }
         }
         val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(manager), null) }
-        val connection = URL("https://$host/preview-bundle").openConnection() as HttpsURLConnection
+        val connection = URL("https://$host$path").openConnection() as HttpsURLConnection
+        connection.sslSocketFactory = context.socketFactory
+        connection.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+        connection.connectTimeout = 15000
+        connection.readTimeout = 60000
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        return connection
+    }
+
+    private fun sendBundle(host: String, pin: String, token: String, file: java.io.File) {
+        require(file.length() in 1L..100_000_000L)
+        val connection = openPinned(host, pin, "/preview-bundle")
         try {
-            connection.sslSocketFactory = context.socketFactory
-            connection.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
-            connection.connectTimeout = 15000
-            connection.readTimeout = 60000
-            connection.requestMethod = "POST"
-            connection.doOutput = true
             connection.setFixedLengthStreamingMode(file.length())
             connection.setRequestProperty("Content-Type", "application/zip")
             connection.setRequestProperty("X-Phone-Code", token)
             connection.outputStream.use { output -> file.inputStream().use { it.copyTo(output) } }
             if (connection.responseCode != 200) error("Preview transfer rejected")
+            connection.inputStream.close()
+        } finally { connection.disconnect() }
+    }
+
+    private fun sendOriginal(host: String, pin: String, token: String, selectedUri: Uri, revision: String) {
+        fun currentRevision(): String {
+            contentResolver.query(selectedUri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val modified = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    val size = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (modified >= 0 && size >= 0 && !cursor.isNull(modified) && !cursor.isNull(size))
+                        return "${cursor.getLong(modified)}-${cursor.getLong(size)}"
+                }
+            }
+            error("Cannot verify that the selected file is unchanged")
+        }
+        require(currentRevision() == revision)
+        val mediaUri = if (selectedUri.authority == MediaStore.AUTHORITY) selectedUri
+                       else MediaStore.getMediaUri(this, selectedUri) ?: error("Original media unavailable")
+        val original = MediaStore.setRequireOriginal(mediaUri)
+        val digest = MessageDigest.getInstance("SHA-256")
+        var length = 0L
+        contentResolver.openInputStream(original)?.use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                length += n
+                require(length <= 2_000_000_000L)
+                digest.update(buffer, 0, n)
+            }
+        } ?: error("Cannot open original")
+        require(length > 0)
+        require(currentRevision() == revision)
+        val checksum = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val identity = MessageDigest.getInstance("SHA-256").digest(selectedUri.toString().toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val connection = openPinned(host, pin, "/original")
+        try {
+            connection.setFixedLengthStreamingMode(length)
+            connection.setRequestProperty("X-Phone-Code", token)
+            connection.setRequestProperty("X-Device", deviceId)
+            connection.setRequestProperty("X-Volume", "selection")
+            connection.setRequestProperty("X-Media-Id", identity)
+            connection.setRequestProperty("X-Revision", revision)
+            connection.setRequestProperty("X-Original-SHA256", checksum)
+            connection.outputStream.use { output ->
+                contentResolver.openInputStream(original)?.use { input -> input.copyTo(output) }
+                    ?: error("Cannot reopen original")
+            }
+            if (connection.responseCode != 200) error("Original transfer rejected")
             connection.inputStream.close()
         } finally { connection.disconnect() }
     }
@@ -213,6 +314,7 @@ class MainActivity : Activity() {
                 val assetId = MessageDigest.getInstance("SHA-256").digest(uri.toString().toByteArray())
                     .joinToString("") { "%02x".format(it.toInt() and 0xff) }
                 val revision = modified?.let { "$it-$size" } ?: UUID.randomUUID().toString()
+                selectedRevisions[uri] = revision
                 val capture = taken?.takeIf { it > 0 }?.let {
                     Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate().toString()
                 }

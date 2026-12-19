@@ -9,6 +9,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+from .catalogue import Catalogue
 
 
 def run():
@@ -46,6 +47,41 @@ def run():
             assert send(code) == 200
             process.wait(timeout=10)
             assert process.returncode == 0
+            catalogue = Catalogue(root / 'Phone Media' / 'Metadata' / 'catalogue.sqlite')
+            data = b'synthetic original'
+            catalogue.ingest('fixture', 'test', [{'id': 'asset', 'revision': '1',
+                'folder': 'Selected', 'name': 'synthetic.mp4', 'size': len(data),
+                'mime': 'video/mp4'}], {'Selected'}, 'original-test')
+            original = subprocess.Popen([sys.executable, '-B', '-m', 'studio.phone_media.receiver',
+                '--address', '127.0.0.1', '--port', '0', '--content-root', temp,
+                '--original-device', 'fixture', '--original-volume', 'test',
+                '--original-id', 'asset', '--original-revision', '1'],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                url = original.stdout.readline().strip()
+                if not url.startswith('Address: '):
+                    raise RuntimeError(original.stderr.read())
+                original_fingerprint = original.stdout.readline().strip().split(': ', 1)[1]
+                original_code = original.stdout.readline().strip().split(': ', 1)[1]
+                original_port = int(re.search(r':(\d+)$', url).group(1))
+                connection = http.client.HTTPSConnection('127.0.0.1', original_port,
+                                                        context=context, timeout=10)
+                connection.connect()
+                assert hashlib.sha256(connection.sock.getpeercert(binary_form=True)).hexdigest() == original_fingerprint
+                checksum = hashlib.sha256(data).hexdigest()
+                connection.request('POST', '/original', body=data, headers={
+                    'X-Phone-Code': original_code, 'X-Device': 'fixture', 'X-Volume': 'test',
+                    'X-Media-Id': 'asset', 'X-Revision': '1', 'X-Original-SHA256': checksum})
+                response = connection.getresponse()
+                payload = json.loads(response.read())
+                assert response.status == 200 and Path(payload['path']).read_bytes() == data
+                connection.close()
+                original.wait(timeout=10)
+                assert original.returncode == 0
+            finally:
+                if original.poll() is None:
+                    original.terminate()
+                    original.wait(timeout=10)
         finally:
             if process.poll() is None:
                 process.terminate()

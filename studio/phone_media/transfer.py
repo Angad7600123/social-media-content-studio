@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 
-def stage_original(source, expected_sha256, staging):
+def stage_original(source, expected_sha256, staging, extension=None):
     source = Path(source).resolve(strict=True)
     staging = Path(staging).resolve()
     expected = expected_sha256.lower()
@@ -15,7 +15,10 @@ def stage_original(source, expected_sha256, staging):
     if not source.is_file():
         raise ValueError('Source must be a file')
     staging.mkdir(parents=True, exist_ok=True)
-    target = staging / (expected + source.suffix.lower())
+    suffix = extension if extension is not None else source.suffix.lower()
+    if not __import__('re').fullmatch(r'\.[a-z0-9]{1,8}', suffix):
+        raise ValueError('Invalid file extension')
+    target = staging / (expected + suffix)
     if target.exists():
         if target.is_symlink() or not target.is_file() or digest_file(target) != expected:
             raise ValueError('Existing staged file does not match')
