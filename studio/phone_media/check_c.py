@@ -121,11 +121,13 @@ def run():
                     json={'title': 'Synthetic test', 'profile': 'personal', 'brief': 'Synthetic fixture'})
                 assert created.status_code == 200, created.text
                 project = created.json()
-                response = client.post('/phone-media/editor/edit', headers={
+                response = client.post('/phone-media/editor/timeline', headers={
                     'Origin': 'http://127.0.0.1:8765', 'X-Phone-Token': token},
-                    json={'device': scope[0], 'volume': scope[1], 'media_id': scope[2],
-                          'revision': scope[3], 'project_id': project['id'],
-                          'start': 0, 'end': 1.5, 'transition': 'cut'})
+                    json={'project_id': project['id'], 'transition': 'cut', 'clips': [
+                        {'device': scope[0], 'volume': scope[1], 'media_id': scope[2],
+                         'revision': scope[3], 'start': 0, 'end': 0.75},
+                        {'device': scope[0], 'volume': scope[1], 'media_id': scope[2],
+                         'revision': scope[3], 'start': 0.75, 'end': 1.5}]})
                 assert response.status_code == 200, response.text
                 job = response.json()
             for _ in range(120):
@@ -141,6 +143,25 @@ def run():
                                     str(output), '-f', 'null', '-'], capture_output=True, timeout=60)
             assert probe.returncode == 0
             assert original.read_bytes() and digest_file(output) == state['preview_sha256']
+            original_preview_hash = state['preview_sha256']
+            with TestClient(dashboard) as client:
+                page = client.get('/phone-media')
+                token = re.search(r"const token='([^']+)'", page.text).group(1)
+                revision = client.post('/phone-media/editor/timeline', headers={
+                    'Origin': 'http://127.0.0.1:8765', 'X-Phone-Token': token},
+                    json={'project_id': project['id'], 'transition': 'cut',
+                          'revise_job_id': job['id'], 'clips': [{
+                              'device': scope[0], 'volume': scope[1], 'media_id': scope[2],
+                              'revision': scope[3], 'start': 0.25, 'end': 1.25}]})
+                assert revision.status_code == 200, revision.text
+                revision_id = revision.json()['id']
+            for _ in range(120):
+                revised = call('GET', 'http://127.0.0.1:8767/jobs/' + revision_id)
+                if revised['state'] in ('needs_review', 'failed'):
+                    break
+                time.sleep(1)
+            assert revised['state'] == 'needs_review'
+            assert digest_file(output) == original_preview_hash
             cleanup = subprocess.run([sys.executable, '-B', '-m', 'studio.phone_media.private_entry',
                 'cleanup-staged', *scope], env=env, check=True, capture_output=True, text=True, timeout=30)
             assert json.loads(cleanup.stdout)['staging_removed']

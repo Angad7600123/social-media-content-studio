@@ -74,6 +74,16 @@ def make_router(content_root):
         end: float
         transition: str = 'cut'
 
+    class TimelineRange(Analyse):
+        start: float
+        end: float
+
+    class TimelineEdit(BaseModel):
+        project_id: str = Field(min_length=36, max_length=36)
+        clips: list[TimelineRange] = Field(min_length=1, max_length=30)
+        transition: str = 'cut'
+        revise_job_id: str | None = Field(default=None, max_length=36)
+
     class PrivateProject(BaseModel):
         title: str = Field(min_length=1, max_length=200)
         profile: str = Field(max_length=20)
@@ -177,7 +187,9 @@ def make_router(content_root):
                                  '<input data-start type="number" min="0" step="0.1" placeholder="Start">'
                                  '<input data-end type="number" min="0" step="0.1" placeholder="End">'
                                  '<select data-transition><option value="cut">Cut</option><option value="fade">Fade to black</option></select>'
-                                 '<button type="button" data-edit="1">Create preview</button><span class="edit-message"></span></details>')
+                                 '<button type="button" data-edit="1">Create preview</button>'
+                                 '<button type="button" data-add-range="1">Add range to timeline</button>'
+                                 '<span class="edit-message"></span></details>')
             cards.append(f'<li {attributes}><strong>{name}</strong> · {folder}{preview}<br>{description}'
                          f'<br>Tags {html.escape(item["tags"] or "none")} · Event {html.escape(item["event_name"] or "unassigned")} · {html.escape(profile)} usage {html.escape(item["usage_status"])}'
                          f'<br>Status {html.escape(item["review"] or "pending")} '
@@ -251,6 +263,13 @@ def make_router(content_root):
                 "<p><button type='button' id='start-editor'>Start private editor</button>"
                 "<button type='button' id='create-project'>Create private project</button>"
                 "<span id='editor-info'></span></p>"
+                "<details id='timeline'><summary>Multi-clip timeline</summary>"
+                "<p>Add ranges from prepared videos. Changes remain in this page until submitted.</p>"
+                "<input id='timeline-project' placeholder='Private project ID'>"
+                "<input id='timeline-revision' placeholder='Prior job ID for revision (optional)'>"
+                "<select id='timeline-transition'><option value='cut'>Cut</option><option value='fade'>Fade to black</option></select>"
+                "<ol id='timeline-items'></ol><button type='button' id='timeline-submit'>Create preview</button>"
+                "<span id='timeline-message'></span></details>"
                 "<p>Import a preview bundle saved in the content folder.</p>"
                 "<input id='bundle-path' placeholder='Full path to preview ZIP' size='45'>"
                 "<button id='import-bundle' type='button'>Import previews</button><span id='import-message'></span>"
@@ -434,6 +453,55 @@ def make_router(content_root):
                        body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision})});
                     message.textContent=response.ok ? ' Finished. Reload to view.' : ' Local processing unavailable.';
                 }));
+                const timeline=[];
+                function showTimeline() {
+                    const list=document.getElementById('timeline-items'); list.textContent='';
+                    timeline.forEach((clip,index) => {
+                        const li=document.createElement('li');
+                        li.textContent=clip.name+' · '+clip.start+'–'+clip.end+'s ';
+                        for (const [label,delta] of [['↑',-1],['↓',1],['Remove',0]]) {
+                            const button=document.createElement('button'); button.type='button'; button.textContent=label;
+                            button.onclick=() => {
+                                if (!delta) timeline.splice(index,1);
+                                else {const target=index+delta; if(target>=0 && target<timeline.length)
+                                  [timeline[index],timeline[target]]=[timeline[target],timeline[index]];}
+                                showTimeline();
+                            }; li.appendChild(button);
+                        } list.appendChild(li);
+                    });
+                }
+                document.querySelectorAll('button[data-add-range]').forEach(b => b.addEventListener('click', () => {
+                    const row=b.closest('li'), panel=b.closest('details'), d=row.dataset;
+                    const first=panel.querySelector('[data-start]').value, last=panel.querySelector('[data-end]').value;
+                    const start=Number(first), end=Number(last);
+                    if (!first || !last || !Number.isFinite(start) || !Number.isFinite(end) || start<0 || end<=start || timeline.length>=30) {
+                        panel.querySelector('.edit-message').textContent=' Enter a valid range, up to 30 clips.'; return;
+                    }
+                    timeline.push({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision,
+                      start,end,name:row.querySelector('strong').textContent});
+                    showTimeline(); document.getElementById('timeline').open=true;
+                }));
+                document.getElementById('timeline-submit').addEventListener('click', async () => {
+                    const project_id=document.getElementById('timeline-project').value.trim();
+                    const prior=document.getElementById('timeline-revision').value.trim();
+                    const message=document.getElementById('timeline-message');
+                    if (!project_id || !timeline.length) {message.textContent=' Enter a project ID and add ranges.';return;}
+                    if (!confirm(prior ? 'Create a revision with these ranges?' : 'Create a preview with these ranges?')) return;
+                    message.textContent=' Starting…';
+                    const clips=timeline.map(({name,...clip}) => clip);
+                    const response=await fetch('/phone-media/editor/timeline', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({project_id,clips,transition:document.getElementById('timeline-transition').value,
+                        revise_job_id:prior || null})});
+                    if (!response.ok) {message.textContent=' Could not start. Check ranges and project.';return;}
+                    const result=await response.json(); message.textContent=' Job '+result.id+'. ';
+                    const link=document.createElement('a');
+                    link.href='http://127.0.0.1:8767/jobs/'+encodeURIComponent(result.id);
+                    link.textContent='Check status'; message.appendChild(link);
+                    const preview=document.createElement('a');
+                    preview.href='http://127.0.0.1:8767/jobs/'+encodeURIComponent(result.id)+'/preview';
+                    preview.textContent=' Open preview when ready'; message.appendChild(preview);
+                });
                 document.querySelectorAll('button[data-edit]').forEach(b => b.addEventListener('click', async () => {
                     const row=b.closest('li'), panel=b.closest('details'), d=row.dataset;
                     const project_id=panel.querySelector('[data-project]').value;
@@ -464,16 +532,24 @@ def make_router(content_root):
                 }));</script>""")
 
     @router.get('/phone-media/candidates', response_class=HTMLResponse)
-    def candidates(profile: str = 'personal'):
+    def candidates(profile: str = 'personal', use_feedback: bool = False):
         from .analysis import technical_candidates
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
         if profile not in ('personal', 'business'):
             raise HTTPException(400, 'Choose personal or business')
         items = technical_candidates(catalogue.search(limit=100), catalogue)
-        rows = ''.join(f"<li>{html.escape(item['name'])} · {item['technical_score']}/100 · "
+        preferences = catalogue.tag_preferences(profile)
+        for item in items:
+            tags = [tag.strip() for tag in item['tags'].split(',') if tag.strip()]
+            weights = [preferences[tag] for tag in tags if tag in preferences]
+            adjustment = round(sum(weights) / len(weights)) if use_feedback and weights else 0
+            item['display_score'] = min(100, max(0, item['technical_score'] + adjustment))
+        if use_feedback:
+            items.sort(key=lambda item: item['display_score'], reverse=True)
+        rows = ''.join(f"<li>{html.escape(item['name'])} · {item['display_score']}/100 "
+                       f"(technical {item['technical_score']}) · "
                        f"{html.escape(item['coverage'])} · sample {item['sample_time']:.1f}s"
                        f"<br>{html.escape(item['reason'])}</li>" for item in items)
-        preferences = catalogue.tag_preferences(profile)
         tag_rows = ''.join(f"<li>{html.escape(tag)} · {weight:+d}</li>" for tag, weight in preferences.items())
         return ("<!doctype html><meta name='viewport' content='width=device-width, initial-scale=1'>"
                 "<title>Technical suggestions</title><h1>Technical suggestions</h1>"
@@ -481,9 +557,13 @@ def make_router(content_root):
                 "These scores do not measure creative or personal value.</p><ol>" +
                 (rows or '<li>No cached previews available.</li>') +
                 "</ol><h2>Feedback patterns</h2><p>Tags with at least two decisions are shown for "
-                f"{html.escape(profile)}. They do not change ranking or trigger transfers.</p><ul>" +
+                f"{html.escape(profile)}. The optional adjustment averages matching tag weights. "
+                "It does not trigger transfers.</p><ul>" +
                 (tag_rows or '<li>Not enough tagged feedback yet.</li>') +
-                "</ul><p><a href='/phone-media/candidates?profile=personal'>Personal</a> · "
+                f"</ul><p>Feedback adjustment is {'on for this view' if use_feedback else 'off'} · "
+                f"<a href='/phone-media/candidates?profile={html.escape(profile)}&amp;use_feedback={'false' if use_feedback else 'true'}'>"
+                f"{'Show technical order' if use_feedback else 'Preview feedback-adjusted order'}</a></p>"
+                "<p><a href='/phone-media/candidates?profile=personal'>Personal</a> · "
                 "<a href='/phone-media/candidates?profile=business'>Business</a> · "
                 "<a href='/phone-media'>Back to Phone Media</a></p>")
 
@@ -1013,6 +1093,61 @@ def make_router(content_root):
             return {'id': job['id']}
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
             raise HTTPException(409, 'Private edit could not be started') from None
+
+    @router.post('/phone-media/editor/timeline')
+    def edit_timeline(body: TimelineEdit, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        try:
+            if str(uuid.UUID(body.project_id)) != body.project_id or body.transition not in ('cut', 'fade'):
+                raise ValueError('Invalid project or transition')
+            if not editor_ready():
+                raise ValueError('Private editor unavailable')
+            from .private_entry import managed_record
+            from studio.project_entry import request as studio_request
+            catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+            clips = []
+            for selected in body.clips:
+                if not math.isfinite(selected.start) or not math.isfinite(selected.end) or selected.start < 0 or selected.end <= selected.start:
+                    raise ValueError('Invalid range')
+                transfer = catalogue.get_transfer(selected.device, selected.volume, selected.media_id, selected.revision)
+                media_id = transfer['studio_media_id']
+                if not media_id or managed_record(root, media_id)[1] != transfer['sha256']:
+                    raise ValueError('Prepared original unavailable or changed')
+                info = studio_request('GET', 'http://127.0.0.1:8767/media/' + media_id + '/analysis')
+                if selected.end > float(info['duration']) + 0.05:
+                    raise ValueError('Range exceeds source duration')
+                clips.append({'media_id': media_id, 'start': selected.start, 'end': selected.end})
+            if body.revise_job_id:
+                if str(uuid.UUID(body.revise_job_id)) != body.revise_job_id:
+                    raise ValueError('Invalid revision')
+                project = studio_request('GET', 'http://127.0.0.1:8767/projects/' + body.project_id)
+                if body.revise_job_id not in {job['id'] for job in project['jobs']}:
+                    raise ValueError('Job does not belong to this project')
+            folder = (root / 'Edits').resolve()
+            if not folder.is_relative_to(root.resolve()):
+                raise ValueError('Invalid edit folder')
+            folder.mkdir(parents=True, exist_ok=True)
+            identifier = uuid.uuid4().hex
+            path = folder / (identifier + '.json')
+            with path.open('x', encoding='utf-8') as output:
+                json.dump({'request_id': 'phone-' + identifier, 'clips': clips,
+                           'transition': body.transition}, output)
+            env = os.environ.copy()
+            env['STUDIO_PHONE_MEDIA_PRIVATE'] = '1'
+            env['PHONE_MEDIA_CONTENT_ROOT'] = str(content_root)
+            command = ([sys.executable, '-B', '-m', 'studio.project_entry', 'revise', body.revise_job_id, str(path)]
+                       if body.revise_job_id else
+                       [sys.executable, '-B', '-m', 'studio.project_entry', 'edit', body.project_id, str(path)])
+            result = subprocess.run(command, env=env, cwd=str(Path(__file__).resolve().parents[2]),
+                                    capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                    timeout=150, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            if result.returncode:
+                raise ValueError('Private edit unavailable')
+            return {'id': json.loads(result.stdout)['id']}
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
+            raise HTTPException(409, 'Private timeline could not be started') from None
 
     @router.get('/phone-media/frame')
     def frame(device: str, volume: str, media_id: str, sample_time: float):

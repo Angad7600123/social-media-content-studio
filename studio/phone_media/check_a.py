@@ -53,7 +53,7 @@ def run():
         assert page.status_code == 200
         if shutil.which('node'):
             script = re.search(r'<script>(.*?)</script>', page.text, re.DOTALL).group(1)
-            subprocess.run(['node', '--check'], input=script, text=True,
+            subprocess.run(['node', '--check'], input=script, text=True, encoding='utf-8',
                            capture_output=True, check=True, timeout=10)
         token = re.search(r"const token='([^']+)'", page.text).group(1)
         payload = {'device': 'test', 'volume': 'local', 'media_id': 'camera',

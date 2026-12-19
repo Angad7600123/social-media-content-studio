@@ -104,6 +104,7 @@ def technical_candidates(items, catalogue):
             candidates.append({'device': item['device'], 'volume': item['volume'],
                                'media_id': item['media_id'], 'name': item['name'],
                                'technical_score': score, 'sample_time': timestamp,
+                               'tags': item.get('tags') or '',
                                'brightness': values['brightness'], 'sharpness': values['sharpness'],
                                'coverage': f'{len(measurements)} sampled preview(s)',
                                'reason': 'Relative exposure and edge detail; personal value and creative fit are unknown.'})
