@@ -20,3 +20,7 @@ studio/*
 studio/n8n-test*.json
 studio/n8n-*-backup*.json
 studio/n8n-*-import.json
+!studio/phone_media/
+studio/phone_media/*
+!studio/phone_media/*.py
+!PHONE-MEDIA-STATUS.md
