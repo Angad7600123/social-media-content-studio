@@ -1,0 +1,41 @@
+{
+  "id": "HprojectEdit0001",
+  "name": "Content Studio - Start Project Edit",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "content-studio/project-edit",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "be64fc36-b503-4207-b338-2fd12782eb53",
+      "name": "Receive project edit",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "a619966f-9b4c-4f56-aa84-6909c21fc5c0"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://127.0.0.1:8765/projects/' + encodeURIComponent($json.body.project_id) + '/edits' }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json.body.edit) }}",
+        "options": {"timeout": 120000}
+      },
+      "id": "fa931c49-e50d-4072-8aaf-bae5166605df",
+      "name": "Start shared edit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 300]
+    }
+  ],
+  "connections": {
+    "Receive project edit": {"main": [[{"node": "Start shared edit", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1", "executionTimeout": 3600},
+  "active": false
+}

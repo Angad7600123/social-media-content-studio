@@ -8,6 +8,14 @@ clip list, transition and optional voiceover as the shared edit endpoint. It
 links the job and its revisions to the project. It requires analysed media and
 does not itself choose clips or request generation. Open `/docs` for the inputs.
 
+The Codex-facing command `python -m studio.project_entry` provides `create`,
+`list`, `show` and `edit` actions. The edit action reads a local JSON edit
+request and sends it through the `Content Studio - Start Project Edit` n8n
+workflow. The workflow export is `studio/n8n-project-edit.json`. It needs to
+be imported and published before this action is usable. Project records use the
+local worker directly. The project workflow only submits the selected shared
+edit and does not generate shots, approve a preview, or publish content.
+
 This is an early implementation of the media catalogue and offline preview renderer.
 Run `./studio/start.ps1` from PowerShell. The API is on
 `http://127.0.0.1:8765` and its documentation is at `/docs`.
