@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing
 import hashlib
+import getpass
 import json
 import os
 from pathlib import Path
@@ -46,6 +47,8 @@ def main():
         print(json.dumps({'status': 'prepared', 'request': manifest}, indent=2, ensure_ascii=False))
         return
     api_key = os.environ.get('GEMINI_API_KEY')
+    if not api_key and sys.stdin.isatty():
+        api_key = getpass.getpass('Gemini API key (not displayed): ')
     if not api_key:
         raise ValueError('Set GEMINI_API_KEY privately before the approved live run')
     if len(args.request_id) > 112:
