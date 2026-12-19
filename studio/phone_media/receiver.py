@@ -23,7 +23,7 @@ EXTENSIONS = {'image/jpeg': '.jpg', 'image/heic': '.heic', 'image/heif': '.heif'
               'video/x-matroska': '.mkv', 'video/webm': '.webm'}
 
 
-def serve(address, port, content_root, requested=None):
+def serve(address, port, content_root, requested=None, stop_file=None):
     ip = ipaddress.ip_address(address)
     if ip.version != 4 or not ip.is_private or ip.is_multicast or ip.is_unspecified:
         raise ValueError('Choose a private IPv4 interface')
@@ -55,7 +55,7 @@ def serve(address, port, content_root, requested=None):
 
             def do_POST(self):
                 nonlocal attempts, completed
-                self.connection.settimeout(30)
+                self.connection.settimeout(10)
                 attempts += 1
                 supplied = self.headers.get('X-Phone-Code', '')
                 endpoint = '/original' if requested else '/preview-bundle'
@@ -98,14 +98,20 @@ def serve(address, port, content_root, requested=None):
                         with incoming:
                             remaining = length
                             while remaining:
+                                if stop_file and Path(stop_file).exists():
+                                    raise ValueError('Connection stopped')
                                 part = self.rfile.read(min(remaining, 1024 * 1024))
                                 if not part:
                                     raise ValueError('Incomplete bundle')
                                 incoming.write(part)
                                 remaining -= len(part)
+                        if stop_file and Path(stop_file).exists():
+                            raise ValueError('Connection stopped')
                         if requested:
                             result = stage_original(path, expected, staging, EXTENSIONS[asset['mime']])
                             try:
+                                if stop_file and Path(stop_file).exists():
+                                    raise ValueError('Connection stopped')
                                 catalogue.record_transfer(*requested, result['sha256'], result['path'])
                             except Exception:
                                 if not result['existing']:
@@ -139,7 +145,8 @@ def serve(address, port, content_root, requested=None):
         print('One-time code: ' + secret, flush=True)
         print('Waiting up to five minutes for one ' + ('selected original.' if requested else 'preview bundle.'), flush=True)
         try:
-            while not completed and attempts < 5 and time.monotonic() < expires:
+            while (not completed and attempts < 5 and time.monotonic() < expires
+                   and not (stop_file and Path(stop_file).exists())):
                 server.handle_request()
         finally:
             server.server_close()
@@ -155,11 +162,12 @@ def main():
     parser.add_argument('--original-volume')
     parser.add_argument('--original-id')
     parser.add_argument('--original-revision')
+    parser.add_argument('--stop-file', type=Path)
     args = parser.parse_args()
     scope = (args.original_device, args.original_volume, args.original_id, args.original_revision)
     if any(scope) and not all(scope):
         parser.error('Provide all four original scope fields')
-    if not serve(args.address, args.port, args.content_root, scope if all(scope) else None):
+    if not serve(args.address, args.port, args.content_root, scope if all(scope) else None, args.stop_file):
         print('Session ended without a completed bundle.')
 
 

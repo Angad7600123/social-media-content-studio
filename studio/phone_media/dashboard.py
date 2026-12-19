@@ -1,9 +1,20 @@
 """Opt-in, read-only phone catalogue view in the local Studio."""
 import html
 import secrets
+import ipaddress
+import base64
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import tempfile
+import http.client
+import json
 from pathlib import Path
 from urllib.parse import urlencode
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, FileResponse
 from pydantic import BaseModel, Field
 from .catalogue import Catalogue
@@ -13,6 +24,11 @@ def make_router(content_root):
     router = APIRouter()
     root = content_root / 'Phone Media'
     csrf = secrets.token_urlsafe(32)
+    session_lock = threading.Lock()
+    session_process = None
+    session_stop = None
+    editor_lock = threading.Lock()
+    editor_process = None
 
     class Review(BaseModel):
         device: str = Field(max_length=200)
@@ -43,10 +59,40 @@ def make_router(content_root):
         profile: str = Field(max_length=20)
         decision: str = Field(max_length=20)
 
+    class Usage(Analyse):
+        profile: str = Field(max_length=20)
+        status: str = Field(max_length=20)
+
+    class Event(Analyse):
+        name: str = Field(max_length=200)
+
+    class Session(BaseModel):
+        address: str = Field(min_length=7, max_length=15)
+        port: int = Field(default=8766, ge=0, le=65535)
+        mode: str = Field(default='single', max_length=10)
+        device: str | None = Field(default=None, max_length=200)
+        volume: str | None = Field(default=None, max_length=200)
+        media_id: str | None = Field(default=None, max_length=200)
+        revision: str | None = Field(default=None, max_length=200)
+
+    class Device(BaseModel):
+        device: str = Field(min_length=1, max_length=200)
+
+    class AutoStart(BaseModel):
+        enabled: bool
+        address: str | None = Field(default=None, max_length=15)
+
     @router.get('/phone-media', response_class=HTMLResponse)
-    def index(q: str = '', months: int = 5):
+    def index(q: str = '', months: int = 5, profile: str = 'personal', usage: str = '', page: int = 0):
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
-        items = catalogue.search(q)
+        try:
+            if page < 0 or page > 100000:
+                raise ValueError('Invalid page')
+            items = catalogue.search(q, profile=profile, usage=usage or None, limit=101, offset=page * 100)
+        except (ValueError, PermissionError):
+            raise HTTPException(400, 'Invalid profile or usage filter') from None
+        has_next = len(items) > 100
+        items = items[:100]
         cards = []
         for item in items:
             name = html.escape(item['name'])
@@ -55,6 +101,8 @@ def make_router(content_root):
             frames = catalogue.frames(item['device'], item['volume'], item['media_id'])
             descriptions = catalogue.frame_descriptions(item['device'], item['volume'],
                                                          item['media_id'], item['revision'])
+            transcript = catalogue.transcript(item['device'], item['volume'], item['media_id'], item['revision'])
+            scenes = catalogue.scenes(item['device'], item['volume'], item['media_id'], item['revision'])
             preview = ''
             if frames:
                 query = urlencode({'device': item['device'], 'volume': item['volume'],
@@ -78,16 +126,42 @@ def make_router(content_root):
                 buttons += '<button type="button" data-analyse="1">Describe sampled frames locally</button> '
             buttons += '<button type="button" data-evidence="1">Record backup check</button> '
             buttons += ('<button type="button" data-tags="1">Edit tags</button> '
+                        '<button type="button" data-event="1">Set event</button> '
+                        '<button type="button" data-usage="1">Set usage</button> '
                         '<button type="button" data-feedback="personal">Personal candidate</button> '
                         '<button type="button" data-feedback="business">Business candidate</button> '
                         '<button type="button" data-skip="personal">Skip for personal</button> '
                         '<button type="button" data-skip="business">Skip for business</button> ')
+            buttons += '<button type="button" data-receive="1">Receive this original</button> '
+            buttons += '<button type="button" data-prepare="1">Prepare for private edit</button> '
+            if item['studio_media_id'] or item['photo_path']:
+                buttons += '<button type="button" data-clean-stage="1">Clear verified staging copy</button> '
+            if item['studio_media_id']:
+                buttons += ('<button type="button" data-scenes="1">Detect scenes locally</button> '
+                            '<button type="button" data-transcribe="1">Transcribe locally</button> ')
             observed = ''.join(f"<li>{entry['sample_time']:.1f}s · {html.escape(entry['description'])}</li>"
                                for entry in descriptions)
+            speech = ''.join(f"<li>{float(entry['start']):.1f}s–{float(entry['end']):.1f}s · "
+                             f"{html.escape(str(entry['text']))}</li>" for entry in transcript)
+            source_link = (f'<p><a href="http://127.0.0.1:8767/media/{html.escape(item["studio_media_id"], quote=True)}/file">'
+                           'Play selected original in private Studio</a></p>' if item['studio_media_id'] else '')
+            if item['photo_path']:
+                photo_query = urlencode({'device': item['device'], 'volume': item['volume'],
+                                         'media_id': item['media_id'], 'revision': item['revision']})
+                source_link += f'<p><a href="/phone-media/photo?{html.escape(photo_query, quote=True)}">Open selected original photo</a></p>'
+            scene_items = ''
+            if scenes and item['studio_media_id']:
+                media_id = html.escape(item['studio_media_id'], quote=True)
+                scene_items = ''.join(f'<li><a href="http://127.0.0.1:8767/media/{media_id}/file#t={float(scene["start"]):.3f}">'
+                                      f'{float(scene["start"]):.1f}s–{float(scene["end"]):.1f}s</a></li>' for scene in scenes)
             cards.append(f'<li {attributes}><strong>{name}</strong> · {folder}{preview}<br>{description}'
-                         f'<br>Tags {html.escape(item["tags"] or "none")}<br>Status {html.escape(item["review"] or "pending")} '
+                         f'<br>Tags {html.escape(item["tags"] or "none")} · Event {html.escape(item["event_name"] or "unassigned")} · {html.escape(profile)} usage {html.escape(item["usage_status"])}'
+                         f'<br>Status {html.escape(item["review"] or "pending")} '
                          f'{"· protected" if item["protected"] else ""}<br>{buttons}<span class="message"></span>'
                          + (f'<details><summary>Local frame descriptions</summary><ul>{observed}</ul></details>' if observed else '') +
+                         (f'<details><summary>Local speech transcript</summary><ul>{speech}</ul></details>' if speech else '') +
+                         (f'<details><summary>Detected scenes</summary><p>Inspect playback before editing.</p><ul>{scene_items}</ul></details>' if scene_items else '') +
+                         source_link +
                          f'<details><summary>Original transfer identity</summary>'
                          f'<p>Device <code>{html.escape(str(item["device"]))}</code><br>'
                          f'Volume <code>{html.escape(str(item["volume"]))}</code><br>'
@@ -96,6 +170,18 @@ def make_router(content_root):
         if months not in (4, 5):
             raise HTTPException(400, 'Choose four or five months')
         report = catalogue.archive_report(months=months)
+        scope_status = catalogue.scope_status()
+        scope_summary = ''.join(
+            f"<li>Camera scope checked {html.escape(entry['reconciled_at'])} UTC · " +
+            ("complete for that scan" if entry['complete'] else
+             "incomplete because more than 20,000 items were visible") + "</li>"
+            for entry in scope_status)
+        from .paired_receiver import PairedStore
+        paired_devices = PairedStore(root).devices()
+        paired_items = ''.join(
+            f'<li><code>{html.escape(entry["device"])}</code> '
+            f'<button type="button" data-unpair="{html.escape(entry["device"], quote=True)}">Revoke laptop access</button></li>'
+            for entry in paired_devices)
         held = sum(i['size'] for i in report['items'] if i['reason'] in
                    ('protected', 'review pending', 'uncertain date', 'unavailable',
                     'held for project, offline access or unsupported media'))
@@ -104,19 +190,50 @@ def make_router(content_root):
             counts[item['reason']] = counts.get(item['reason'], 0) + 1
         breakdown = ''.join(f'<li>{html.escape(reason)} · {count} items</li>'
                             for reason, count in sorted(counts.items()))
+        profile_options = ''.join(f"<option value='{value}'{' selected' if profile == value else ''}>{label}</option>"
+                                  for value, label in [('personal', 'Personal'), ('business', 'Business')])
+        usage_options = ''.join(f"<option value='{value}'{' selected' if usage == value else ''}>{label}</option>"
+                                for value, label in [('', 'All usage'), ('unused', 'Unused'), ('editing', 'Editing'),
+                                                     ('used', 'Used'), ('published', 'Published')])
+        paging = []
+        for target, label in ((page - 1, 'Previous'), (page + 1, 'Next')):
+            if target >= 0 and (target < page or has_next):
+                query = urlencode({'q': q, 'profile': profile, 'usage': usage, 'months': months, 'page': target})
+                paging.append(f'<a href="/phone-media?{html.escape(query, quote=True)}">{label}</a>')
         return ("<!doctype html><meta name='viewport' content='width=device-width, initial-scale=1'>"
                 "<title>Phone Media</title><style>body{font:16px system-ui;max-width:900px;margin:2rem auto;"
                 "padding:0 1rem;color:#182339}li{padding:.7rem;border-bottom:1px solid #ddd}button{margin:.3rem}</style>"
                 "<h1>Phone Media</h1><p>Selected previews. Availability does not confirm the phone is connected. "
                 "Marking an item unwanted records your choice and does not remove it.</p>"
-                "<p><a href='/phone-media/candidates'>Technical suggestions</a></p>"
+                "<p>Permission changes are reflected after the next successful automatic paired Camera sync. "
+                "Revoke the paired device here to hide its catalogue entries immediately.</p><ul>" +
+                (scope_summary or '<li>No Camera scope check recorded.</li>') + "</ul>"
+                "<p><a href='/phone-media/candidates'>Technical suggestions</a> · "
+                "<a href='/phone-media/review-suggestions'>Media review</a> · "
+                "<a href='/phone-media/similar'>Similar previews</a> · "
+                "<a href='/phone-media/dates'>Browse by date</a> · "
+                "<a href='/phone-media/events'>Time groups</a></p>"
+                "<h2>One-time phone connection</h2><p>Start a connection only on your trusted private Wi-Fi.</p>"
+                "<input id='listen-address' placeholder='Laptop private IPv4, e.g. 192.168.1.2' size='35'>"
+                "<button type='button' id='start-preview'>Receive previews</button>"
+                "<button type='button' id='start-paired'>Start paired receiver</button>"
+                "<button type='button' id='stop-session'>Stop connection</button><pre id='session-info'></pre>"
+                "<img id='session-qr' alt='Connection QR code' width='240' hidden>"
+                "<button type='button' id='enable-autostart'>Enable receiver when Studio starts</button>"
+                "<button type='button' id='disable-autostart'>Disable receiver startup</button>"
+                "<span id='autostart-info'></span>"
+                "<p>Paired devices</p><ul>" + (paired_items or '<li>None</li>') + "</ul>"
+                "<p><button type='button' id='start-editor'>Start private editor</button>"
+                "<span id='editor-info'></span></p>"
                 "<p>Import a preview bundle saved in the content folder.</p>"
                 "<input id='bundle-path' placeholder='Full path to preview ZIP' size='45'>"
                 "<button id='import-bundle' type='button'>Import previews</button><span id='import-message'></span>"
                 f"<form><input name='q' value='{html.escape(q, quote=True)}' placeholder='Search'>"
+                f"<select name='profile'>{profile_options}</select><select name='usage'>{usage_options}</select>"
                 "<button>Search</button></form><ul>" +
                 (''.join(cards) or '<li>No matching media.</li>') +
-                f"</ul><h2>Storage review</h2><p>Cutoff {report['cutoff']}. "
+                '</ul><p>' + ' · '.join(paging) + '</p>' +
+                f"<h2>Storage review</h2><p>Cutoff {report['cutoff']}. "
                 f"{held} bytes held for review. No files are removed.</p><ul>{breakdown}</ul>"
                 "<p><a href='/phone-media?months=4'>Four-month cutoff</a> · "
                 "<a href='/phone-media?months=5'>Five-month cutoff</a> · <a href='/'>Back to Studio</a></p>"
@@ -167,6 +284,14 @@ def make_router(content_root):
                       body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision,tags})});
                     row.querySelector('.message').textContent=response.ok ? ' Tags saved. Reload to view.' : ' Could not save tags.';
                 }));
+                document.querySelectorAll('button[data-event]').forEach(b => b.addEventListener('click', async () => {
+                    const row=b.closest('li'), d=row.dataset, name=prompt('Event name. Leave empty to clear.');
+                    if (name === null) return;
+                    const response=await fetch('/phone-media/event', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision,name})});
+                    row.querySelector('.message').textContent=response.ok ? ' Event saved. Reload to view.' : ' Could not save event.';
+                }));
                 document.querySelectorAll('button[data-feedback]').forEach(b => b.addEventListener('click', async () => {
                     const row=b.closest('li'), d=row.dataset;
                     const response=await fetch('/phone-media/feedback', {method:'POST',
@@ -182,6 +307,94 @@ def make_router(content_root):
                       body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision,
                         profile:b.dataset.skip,decision:'skip'})});
                     row.querySelector('.message').textContent=response.ok ? ' Preference recorded.' : ' Could not record preference.';
+                }));
+                document.querySelectorAll('button[data-usage]').forEach(b => b.addEventListener('click', async () => {
+                    const row=b.closest('li'), d=row.dataset;
+                    const profile=prompt('Account: personal or business');
+                    if (!profile) return;
+                    const status=prompt('Status: unused, editing, used, or published');
+                    if (!status) return;
+                    const response=await fetch('/phone-media/usage', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision,profile,status})});
+                    row.querySelector('.message').textContent=response.ok ? ' Usage recorded. Reload to view.' : ' Could not record usage.';
+                }));
+                async function startSession(scope, paired=false) {
+                    if (!confirm('Open a one-time receiver on this private network address?')) return;
+                    const info=document.getElementById('session-info');
+                    info.textContent='Starting…';
+                    const payload=Object.assign({address:document.getElementById('listen-address').value,
+                      mode:paired ? 'paired' : 'single',port:paired ? 8768 : 8766}, scope);
+                    const response=await fetch('/phone-media/session', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify(payload)});
+                    if (!response.ok) { info.textContent='Could not start. Check the address or stop the previous session.'; return; }
+                    const result=await response.json();
+                    info.textContent='Address: '+result.address+'\\nCertificate SHA-256: '+result.fingerprint+
+                      '\\nCode: '+result.code+(paired ? '\\nThe pairing code expires in five minutes. The receiver stays on until stopped.' :
+                      '\\nEnter these in the phone app. The session expires in five minutes.');
+                    const qr=document.getElementById('session-qr');
+                    if (result.qr) {qr.src=result.qr; qr.hidden=false;} else {qr.hidden=true;}
+                }
+                document.getElementById('start-preview').addEventListener('click', () => startSession({}));
+                document.getElementById('start-paired').addEventListener('click', () => startSession({}, true));
+                document.querySelectorAll('button[data-receive]').forEach(b => b.addEventListener('click', () => {
+                    const d=b.closest('li').dataset;
+                    startSession({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision});
+                }));
+                document.getElementById('stop-session').addEventListener('click', async () => {
+                    await fetch('/phone-media/session/stop', {method:'POST',
+                      headers:{'X-Phone-Token':token}});
+                    document.getElementById('session-info').textContent='Stop requested. The session will close shortly.';
+                    document.getElementById('session-qr').hidden=true;
+                });
+                document.querySelectorAll('button[data-unpair]').forEach(b => b.addEventListener('click', async () => {
+                    if (!confirm('Revoke this phone’s access to the paired receiver?')) return;
+                    const response=await fetch('/phone-media/unpair-device', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({device:b.dataset.unpair})});
+                    b.parentElement.textContent=response.ok ? 'Access revoked.' : 'Could not revoke access.';
+                }));
+                async function configureAutostart(enabled) {
+                    if (enabled && !confirm('Start the paired receiver on this private address whenever Studio starts?')) return;
+                    const response=await fetch('/phone-media/autostart', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({enabled,address:document.getElementById('listen-address').value || null})});
+                    document.getElementById('autostart-info').textContent=response.ok ?
+                      (enabled ? ' Enabled for future Studio starts.' : ' Startup disabled. Stop any current connection separately.') :
+                      ' Could not save. Pair a phone and check the private address.';
+                }
+                document.getElementById('enable-autostart').addEventListener('click', () => configureAutostart(true));
+                document.getElementById('disable-autostart').addEventListener('click', () => configureAutostart(false));
+                document.getElementById('start-editor').addEventListener('click', async () => {
+                    const info=document.getElementById('editor-info'); info.textContent=' Starting…';
+                    const response=await fetch('/phone-media/editor/start', {method:'POST',
+                      headers:{'X-Phone-Token':token}});
+                    info.textContent=response.ok ? ' Private editor ready.' : ' Could not start the private editor.';
+                });
+                document.querySelectorAll('button[data-prepare],button[data-clean-stage]').forEach(b => b.addEventListener('click', async () => {
+                    const row=b.closest('li'), d=row.dataset, message=row.querySelector('.message');
+                    const cleanup=b.hasAttribute('data-clean-stage');
+                    if (!confirm(cleanup ? 'Remove the temporary staging copy after checking all linked copies?' :
+                        'Prepare this verified original in the private editor?')) return;
+                    message.textContent=cleanup ? ' Checking copies…' : ' Preparing…';
+                    const response=await fetch(cleanup ? '/phone-media/editor/cleanup' : '/phone-media/editor/prepare',
+                      {method:'POST', headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                       body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision})});
+                    if (!response.ok) {message.textContent=' Could not complete. Check that the private editor and verified transfer are available.';return;}
+                    const result=await response.json();
+                    message.textContent=cleanup ? ' Staging copy cleared.' :
+                      (result.kind==='photo' ? ' Photo saved. Reload to view.' : ' Prepared. Media ID: '+result.id+'. Reload to play.');
+                }));
+                document.querySelectorAll('button[data-scenes],button[data-transcribe]').forEach(b => b.addEventListener('click', async () => {
+                    const row=b.closest('li'), d=row.dataset, message=row.querySelector('.message');
+                    const transcribe=b.hasAttribute('data-transcribe');
+                    if (!confirm(transcribe ? 'Transcribe the selected video locally?' : 'Detect scenes in the selected video locally?')) return;
+                    message.textContent=' Processing locally…';
+                    const response=await fetch(transcribe ? '/phone-media/editor/transcribe' : '/phone-media/editor/scenes',
+                      {method:'POST', headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                       body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision})});
+                    message.textContent=response.ok ? ' Finished. Reload to view.' : ' Local processing unavailable.';
                 }));</script>""")
 
     @router.get('/phone-media/candidates', response_class=HTMLResponse)
@@ -198,7 +411,7 @@ def make_router(content_root):
         tag_rows = ''.join(f"<li>{html.escape(tag)} · {weight:+d}</li>" for tag, weight in preferences.items())
         return ("<!doctype html><meta name='viewport' content='width=device-width, initial-scale=1'>"
                 "<title>Technical suggestions</title><h1>Technical suggestions</h1>"
-                "<p>Based on exposure and edge detail in up to three preview frames. "
+                "<p>Based on exposure and edge detail in up to three preview frames for the first 100 items. "
                 "These scores do not measure creative or personal value.</p><ol>" +
                 (rows or '<li>No cached previews available.</li>') +
                 "</ol><h2>Feedback patterns</h2><p>Tags with at least two decisions are shown for "
@@ -207,6 +420,107 @@ def make_router(content_root):
                 "</ul><p><a href='/phone-media/candidates?profile=personal'>Personal</a> · "
                 "<a href='/phone-media/candidates?profile=business'>Business</a> · "
                 "<a href='/phone-media'>Back to Phone Media</a></p>")
+
+    @router.get('/phone-media/review-suggestions', response_class=HTMLResponse)
+    def review_suggestions():
+        from .analysis import review_suggestions as suggest
+        catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        items = suggest(catalogue.search(limit=100), catalogue)
+        rows = []
+        for item in items:
+            query = urlencode({'device': item['device'], 'volume': item['volume'],
+                               'media_id': item['media_id'], 'sample_time': item['sample_time']})
+            search = urlencode({'q': item['name']})
+            reasons = ' '.join(html.escape(reason) for reason in item['reasons'])
+            rows.append(f'<li><img loading="lazy" width="180" src="/phone-media/frame?{html.escape(query, quote=True)}" alt="Preview">'
+                        f'<br><a href="/phone-media?{html.escape(search, quote=True)}">{html.escape(item["name"])}</a>'
+                        f'<p>{reasons}</p></li>')
+        return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>Media review</title><h1>Media review</h1><p>Suggestions from the first 100 cached photos. "
+                "Nothing is removed. Protected and kept items are omitted.</p><ul>" +
+                (''.join(rows) or '<li>No review suggestions.</li>') +
+                "</ul><p><a href='/phone-media'>Back to Phone Media</a></p>")
+
+    @router.get('/phone-media/similar', response_class=HTMLResponse)
+    def similar():
+        from .analysis import similar_previews
+        catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        pairs = similar_previews(catalogue.search(limit=100), catalogue)
+        exact = catalogue.exact_matches()
+        exact_html = ''.join('<li>' + ' · '.join(html.escape(name) for name in group) + '</li>'
+                             for group in exact)
+        rows = []
+        for pair in pairs[:100]:
+            previews = []
+            for side in ('first', 'second'):
+                item = pair[side]
+                frames = catalogue.frames(item['device'], item['volume'], item['media_id'])
+                if not frames:
+                    continue
+                query = urlencode({'device': item['device'], 'volume': item['volume'],
+                                   'media_id': item['media_id'], 'sample_time': frames[0]['sample_time']})
+                previews.append(f"<figure><img loading='lazy' width='180' src='/phone-media/frame?"
+                                f"{html.escape(query, quote=True)}' alt='Preview'><figcaption>"
+                                f"{html.escape(item['name'])}</figcaption></figure>")
+            rows.append('<li>' + ''.join(previews) + '</li>')
+        return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>Similar previews</title><h1>Similar previews</h1>"
+                "<h2>Matching selected-file hashes</h2><p>These selected files have matching hashes from "
+                "phone-access streams or verified transfers. Original-byte fidelity still needs device verification.</p><ul>" +
+                (exact_html or '<li>No matching selected files.</li>') +
+                "</ul><h2>Similar previews</h2>"
+                "<p>The first 100 items are compared. Similar images are not necessarily duplicates.</p><ol>"
+                + (''.join(rows) or '<li>No similar previews found.</li>') +
+                "</ol><p><a href='/phone-media'>Back to Phone Media</a></p>")
+
+    @router.get('/phone-media/dates', response_class=HTMLResponse)
+    def dates():
+        catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        groups = {}
+        for item in catalogue.search(limit=500):
+            key = item['captured'] or 'Date unavailable'
+            groups.setdefault(key, []).append(item['name'])
+        sections = ''.join(f"<h2>{html.escape(str(day))}</h2><ul>" +
+                           ''.join(f'<li>{html.escape(name)}</li>' for name in names) + '</ul>'
+                           for day, names in groups.items())
+        return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>Browse by date</title><h1>Browse by date</h1>"
+                "<p>The first 500 items are grouped by supplied capture date. A date group is not necessarily one event.</p>" +
+                (sections or '<p>No media in the catalogue.</p>') +
+                "<p><a href='/phone-media'>Back to Phone Media</a></p>")
+
+    @router.get('/phone-media/events', response_class=HTMLResponse)
+    def events():
+        catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        items = catalogue.search(limit=500)
+        named = {}
+        for item in items:
+            if item['event_name']:
+                named.setdefault(item['event_name'], []).append(item['name'])
+        named_sections = ''.join(f"<h2>{html.escape(name)} · {len(names)} items</h2><ul>" +
+            ''.join(f'<li>{html.escape(item)}</li>' for item in names) + '</ul>'
+            for name, names in named.items())
+        dated = sorted((item for item in items if item['captured_at_ms'] and not item['event_name']),
+                       key=lambda item: item['captured_at_ms'])
+        groups = []
+        for item in dated:
+            if not groups or item['captured_at_ms'] - groups[-1][-1]['captured_at_ms'] > 2 * 60 * 60 * 1000:
+                groups.append([])
+            groups[-1].append(item)
+        sections = []
+        for group in reversed(groups):
+            heading = html.escape(group[0]['captured'] or 'Date unavailable')
+            entries = ''.join(f'<li>{html.escape(item["name"])}</li>' for item in group)
+            sections.append(f'<h2>{heading} · {len(group)} items</h2><ul>{entries}</ul>')
+        unknown = sum(1 for item in items if not item['captured_at_ms'] and not item['event_name'])
+        return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>Time groups</title><h1>Time groups</h1>"
+                "<h2>Your events</h2>" + (named_sections or '<p>No named events yet.</p>') +
+                "<h2>Suggested time groups</h2><p>Within the first 500 items, unassigned items less than two hours apart are grouped by capture time. "
+                "Groups are suggestions and may combine different events.</p>" +
+                (''.join(sections) or '<p>No known capture times.</p>') +
+                f"<p>{unknown} items have no usable capture time.</p>"
+                "<p><a href='/phone-media'>Back to Phone Media</a></p>")
 
     @router.post('/phone-media/review')
     def review(body: Review, request: Request):
@@ -306,6 +620,262 @@ def make_router(content_root):
             raise HTTPException(409, 'Asset changed or unavailable') from None
         return {'saved': True}
 
+    @router.post('/phone-media/usage')
+    def usage(body: Usage, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        try:
+            Catalogue(root / 'Metadata' / 'catalogue.sqlite').set_usage(
+                body.device, body.volume, body.media_id, body.revision, body.profile, body.status)
+        except ValueError:
+            raise HTTPException(409, 'Invalid usage or changed asset') from None
+        return {'saved': True}
+
+    @router.post('/phone-media/event')
+    def event(body: Event, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        try:
+            Catalogue(root / 'Metadata' / 'catalogue.sqlite').set_event(
+                body.device, body.volume, body.media_id, body.revision, body.name)
+        except ValueError:
+            raise HTTPException(409, 'Invalid event or changed asset') from None
+        return {'saved': True}
+
+    @router.post('/phone-media/session')
+    def start_session(body: Session, request: Request, response: Response):
+        nonlocal session_process, session_stop
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        try:
+            address = ipaddress.ip_address(body.address)
+            if address.version != 4 or not address.is_private or address.is_multicast or address.is_unspecified:
+                raise ValueError('Invalid private address')
+            scope = (body.device, body.volume, body.media_id, body.revision)
+            if body.mode not in ('single', 'paired') or (body.mode == 'paired' and any(scope)):
+                raise ValueError('Invalid connection mode')
+            if any(scope) and not all(scope):
+                raise ValueError('Incomplete selection')
+            if all(scope):
+                Catalogue(root / 'Metadata' / 'catalogue.sqlite').asset_revision(*scope)
+        except ValueError:
+            raise HTTPException(400, 'Invalid address or selection') from None
+        with session_lock:
+            if session_process and session_process.poll() is None:
+                raise HTTPException(409, 'A connection is already active')
+            module = 'studio.phone_media.paired_receiver' if body.mode == 'paired' else 'studio.phone_media.receiver'
+            command = [sys.executable, '-B', '-m', module,
+                       '--address', body.address, '--port', str(body.port),
+                       '--content-root', str(content_root)]
+            signal_dir = root / 'Metadata' / 'Connections'
+            signal_dir.mkdir(parents=True, exist_ok=True)
+            if not signal_dir.resolve().is_relative_to(root.resolve()):
+                raise HTTPException(400, 'Invalid connection folder')
+            fd, signal_name = tempfile.mkstemp(prefix='stop-', suffix='.signal', dir=signal_dir)
+            os.close(fd)
+            session_stop = Path(signal_name)
+            session_stop.unlink()
+            command.extend(['--stop-file', str(session_stop)])
+            if all(scope):
+                for option, value in zip(('device', 'volume', 'id', 'revision'), scope):
+                    command.extend(['--original-' + option, value])
+            try:
+                process = subprocess.Popen(command, cwd=str(Path(__file__).resolve().parents[2]),
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                session_process = process
+                output = queue.Queue()
+                def read_header():
+                    output.put([process.stdout.readline().strip() for _ in range(4)])
+                threading.Thread(target=read_header, daemon=True).start()
+                lines = output.get(timeout=20)
+                code_label = 'Pairing code: ' if body.mode == 'paired' else 'One-time code: '
+                if not lines[0].startswith('Address: ') or not lines[1].startswith('Certificate SHA-256: ') or not lines[2].startswith(code_label):
+                    raise ValueError('Receiver did not start')
+                address_value = lines[0].split(': ', 1)[1]
+                fingerprint = lines[1].split(': ', 1)[1]
+                code = lines[2].split(': ', 1)[1]
+                compact_pin = base64.urlsafe_b64encode(bytes.fromhex(fingerprint)).decode('ascii').rstrip('=')
+                payload = 'phonemedia://pair?' + urlencode({'h': address_value.removeprefix('https://'),
+                                                            'p': compact_pin, 'c': code})
+                qr = None
+                try:
+                    import cv2
+                    image = cv2.QRCodeEncoder_create().encode(payload)
+                    image = cv2.copyMakeBorder(image, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+                    image = cv2.resize(image, None, fx=5, fy=5, interpolation=cv2.INTER_NEAREST)
+                    ok, encoded = cv2.imencode('.png', image)
+                    if ok:
+                        qr = 'data:image/png;base64,' + base64.b64encode(encoded).decode('ascii')
+                except Exception:
+                    pass
+                response.headers['Cache-Control'] = 'no-store'
+                return {'address': address_value, 'fingerprint': fingerprint, 'code': code,
+                        'qr': qr}
+            except (OSError, ValueError, queue.Empty):
+                if session_process and session_process.poll() is None:
+                    session_process.terminate()
+                session_process = None
+                if session_stop:
+                    session_stop.unlink(missing_ok=True)
+                    session_stop = None
+                raise HTTPException(503, 'Receiver unavailable') from None
+
+    @router.post('/phone-media/session/stop')
+    def stop_session(request: Request):
+        nonlocal session_process, session_stop
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        with session_lock:
+            if session_process and session_process.poll() is None:
+                try:
+                    with session_stop.open('x', encoding='utf-8') as signal:
+                        signal.write('stop')
+                    process, signal_path = session_process, session_stop
+                    def cleanup_signal():
+                        process.wait()
+                        signal_path.unlink(missing_ok=True)
+                    threading.Thread(target=cleanup_signal, daemon=True).start()
+                except FileExistsError:
+                    pass
+                except OSError:
+                    raise HTTPException(503, 'Could not request stop') from None
+            elif session_stop:
+                session_stop.unlink(missing_ok=True)
+                session_stop = None
+            from .receiver_autostart import settings_path
+            stop = settings_path(content_root).parent / 'autostart.stop'
+            if stop.is_symlink():
+                raise HTTPException(400, 'Invalid stop marker')
+            try:
+                with stop.open('x', encoding='utf-8') as signal:
+                    signal.write('stop')
+            except FileExistsError:
+                pass
+        return {'stopped': True}
+
+    @router.post('/phone-media/unpair-device')
+    def unpair_device(body: Device, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from .paired_receiver import PairedStore
+        store = PairedStore(root)
+        store.unpair(body.device)
+        Catalogue(root / 'Metadata' / 'catalogue.sqlite').revoke_device(body.device)
+        if not store.devices():
+            from .receiver_autostart import save_settings
+            save_settings(content_root, False)
+        return {'revoked': True}
+
+    @router.post('/phone-media/autostart')
+    def configure_autostart(body: AutoStart, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from .receiver_autostart import save_settings
+        try:
+            save_settings(content_root, body.enabled, body.address)
+        except (OSError, ValueError):
+            raise HTTPException(400, 'Could not save receiver startup settings') from None
+        return {'saved': True}
+
+    def editor_ready():
+        connection = http.client.HTTPConnection('127.0.0.1', 8767, timeout=2)
+        try:
+            connection.request('GET', '/health')
+            response = connection.getresponse()
+            data = json.loads(response.read(65536))
+            return response.status == 200 and Path(data['root']).resolve() == (root / 'Metadata' / 'PrivateStudio').resolve()
+        except (OSError, ValueError, KeyError):
+            return False
+        finally:
+            connection.close()
+
+    @router.post('/phone-media/editor/start')
+    def start_editor(request: Request):
+        nonlocal editor_process
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        with editor_lock:
+            if editor_ready():
+                return {'ready': True}
+            if editor_process and editor_process.poll() is None:
+                raise HTTPException(409, 'Private editor is starting')
+            env = os.environ.copy()
+            env['PHONE_MEDIA_CONTENT_ROOT'] = str(content_root)
+            env['STUDIO_PHONE_MEDIA_ENABLED'] = '0'
+            try:
+                editor_process = subprocess.Popen(
+                    [sys.executable, '-B', '-m', 'uvicorn', 'studio.phone_media.private_worker:app',
+                     '--host', '127.0.0.1', '--port', '8767'],
+                    cwd=str(Path(__file__).resolve().parents[2]), env=env,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                for _ in range(100):
+                    if editor_process.poll() is not None:
+                        break
+                    if editor_ready():
+                        return {'ready': True}
+                    time.sleep(0.2)
+            except OSError:
+                pass
+            if editor_process and editor_process.poll() is None:
+                editor_process.terminate()
+            editor_process = None
+            raise HTTPException(503, 'Private editor unavailable')
+
+    def run_private_action(action, body):
+        if not editor_ready():
+            raise HTTPException(503, 'Start the private editor first')
+        env = os.environ.copy()
+        env['PHONE_MEDIA_CONTENT_ROOT'] = str(content_root)
+        try:
+            result = subprocess.run([sys.executable, '-B', '-m', 'studio.phone_media.private_entry',
+                action, body.device, body.volume, body.media_id, body.revision],
+                cwd=str(Path(__file__).resolve().parents[2]), env=env, capture_output=True,
+                text=True, encoding='utf-8', errors='replace', timeout=300,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            if result.returncode:
+                raise ValueError('Private action failed')
+            return json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            raise HTTPException(409, 'Private action unavailable') from None
+
+    @router.post('/phone-media/editor/prepare')
+    def prepare_private(body: Analyse, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        result = run_private_action('prepare', body)
+        return {'id': result.get('id'), 'kind': result.get('kind', 'video'), 'sha256': result['sha256']}
+
+    @router.post('/phone-media/editor/cleanup')
+    def cleanup_private(body: Analyse, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        return run_private_action('cleanup-staged', body)
+
+    @router.post('/phone-media/editor/transcribe')
+    def transcribe_private(body: Analyse, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        return run_private_action('transcribe', body)
+
+    @router.post('/phone-media/editor/scenes')
+    def scenes_private(body: Analyse, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        return run_private_action('scenes', body)
+
     @router.get('/phone-media/frame')
     def frame(device: str, volume: str, media_id: str, sample_time: float):
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
@@ -318,4 +888,19 @@ def make_router(content_root):
         if not path.is_relative_to(cache) or not path.is_file():
             raise HTTPException(404, 'Preview unavailable')
         return FileResponse(path, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
+
+    @router.get('/phone-media/photo')
+    def photo(device: str, volume: str, media_id: str, revision: str):
+        from .private_entry import photo_record
+        try:
+            catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+            transfer = catalogue.get_transfer(device, volume, media_id, revision)
+            if not transfer['photo_path']:
+                raise ValueError('Photo unavailable')
+            path, digest = photo_record(root, transfer['photo_path'])
+            if digest != transfer['sha256']:
+                raise ValueError('Photo changed')
+        except (OSError, ValueError):
+            raise HTTPException(404, 'Photo unavailable') from None
+        return FileResponse(path, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
     return router

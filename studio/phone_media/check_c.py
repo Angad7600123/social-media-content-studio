@@ -10,7 +10,12 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import imageio_ffmpeg
+import cv2
+import numpy as np
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from .catalogue import Catalogue
+from .dashboard import make_router
 from .transfer import stage_original
 
 
@@ -63,12 +68,50 @@ def run():
             scope = ('fixture', 'test', 'video', '1')
             catalogue.ingest(scope[0], scope[1], [{'id': scope[2], 'revision': scope[3],
                 'name': 'fixture.mp4', 'folder': 'Selected', 'size': original.stat().st_size,
-                'mime': 'video/mp4'}], {'Selected'}, 'fixture-scan')
+                'mime': 'video/mp4'}, {'id': 'photo-a', 'revision': '1', 'name': 'photo-a.jpg',
+                'folder': 'Selected', 'size': 100, 'mime': 'image/jpeg'},
+                {'id': 'photo-b', 'revision': '1', 'name': 'photo-b.jpg',
+                'folder': 'Selected', 'size': 100, 'mime': 'image/jpeg'}], {'Selected'}, 'fixture-scan')
+            cache = phone / '.Temporary' / 'Previews'
+            cache.mkdir(parents=True)
+            for n, shade in [('photo-a', 70), ('photo-b', 150)]:
+                path = cache / (hashlib.sha256(n.encode()).hexdigest() + '.jpg')
+                assert cv2.imwrite(str(path), np.full((80, 60, 3), shade, dtype=np.uint8))
+                catalogue.add_frame('fixture', 'test', n, '1', 0, path)
+            photo_source = root / 'selected-photo.jpg'
+            assert cv2.imwrite(str(photo_source), np.full((80, 60, 3), 70, dtype=np.uint8))
+            photo_hash = hashlib.sha256(photo_source.read_bytes()).hexdigest()
+            photo_scope = ('fixture', 'test', 'photo-a', '1')
+            photo_stage = stage_original(photo_source, photo_hash, phone / '.Temporary' / 'Transfers')
+            catalogue.record_transfer(*photo_scope, photo_hash, photo_stage['path'])
+            photo_result = subprocess.run([sys.executable, '-B', '-m', 'studio.phone_media.private_entry',
+                'prepare', *photo_scope], env=env, check=True, capture_output=True, text=True, timeout=30)
+            assert json.loads(photo_result.stdout)['kind'] == 'photo'
+            dashboard = FastAPI()
+            dashboard.include_router(make_router(root))
+            with TestClient(dashboard) as client:
+                assert 'photo-a.jpg' in client.get('/phone-media').text
+                assert 'photo-b.jpg' in client.get('/phone-media/candidates').text
+                response = client.get('/phone-media/photo', params={
+                    'device': 'fixture', 'volume': 'test', 'media_id': 'photo-a', 'revision': '1'})
+                assert response.status_code == 200 and response.content == photo_source.read_bytes()
+            if env.get('PHONE_MEDIA_CHECK_MODEL') == '1':
+                from .analysis import describe_preview
+                preview = cache / (hashlib.sha256(b'photo-a').hexdigest() + '.jpg')
+                result = describe_preview(preview, cache)
+                assert result['description']
+                print('Local vision model returned a synthetic-frame description', flush=True)
+            subprocess.run([sys.executable, '-B', '-m', 'studio.phone_media.private_entry',
+                'cleanup-staged', *photo_scope], env=env, check=True, capture_output=True, text=True, timeout=30)
+            assert not Path(photo_stage['path']).exists() and photo_source.exists()
             staged = stage_original(original, checksum, phone / '.Temporary' / 'Transfers')
             catalogue.record_transfer(*scope, checksum, staged['path'])
             prepared = subprocess.run([sys.executable, '-B', '-m', 'studio.phone_media.private_entry',
                 'prepare', *scope], env=env, check=True, capture_output=True, text=True, timeout=180)
             media = json.loads(prepared.stdout)
+            detected = subprocess.run([sys.executable, '-B', '-m', 'studio.phone_media.private_entry',
+                'scenes', *scope], env=env, check=True, capture_output=True, text=True, timeout=90)
+            assert isinstance(json.loads(detected.stdout)['scenes'], int)
             created = subprocess.run([sys.executable, '-B', '-m', 'studio.project_entry', 'create',
                 '--request-id', 'phone-synthetic-project', '--title', 'Synthetic test',
                 '--profile', 'personal'], env=env, check=True, capture_output=True, text=True, timeout=30)
@@ -98,7 +141,7 @@ def run():
                 'cleanup-staged', *scope], env=env, check=True, capture_output=True, text=True, timeout=30)
             assert json.loads(cleanup.stdout)['staging_removed']
             assert not Path(staged['path']).exists() and original.is_file()
-            print('Check C passed with synthetic video through n8n; no export')
+            print('Check C passed with synthetic photo and n8n video preview; no export')
         finally:
             process.terminate()
             try:

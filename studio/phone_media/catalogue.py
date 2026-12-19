@@ -3,6 +3,7 @@ import calendar
 import sqlite3
 import json
 import hashlib
+import uuid
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -12,7 +13,22 @@ class Catalogue:
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        existed = self.path.is_file()
         with self.connect() as db:
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            if version > 1:
+                raise RuntimeError('Phone catalogue was created by a newer version')
+            if existed and version == 0:
+                backups = self.path.parent / 'Backups'
+                backups.mkdir(parents=True, exist_ok=True)
+                if not backups.resolve().is_relative_to(self.path.parent.resolve()):
+                    raise ValueError('Catalogue backup folder is outside metadata')
+                destination = backups / ('catalogue-before-v1-' + uuid.uuid4().hex + '.sqlite')
+                backup = sqlite3.connect(destination)
+                try:
+                    db.backup(backup)
+                finally:
+                    backup.close()
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS assets (
                     device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
@@ -55,6 +71,11 @@ class Catalogue:
                     revision TEXT NOT NULL, sha256 TEXT NOT NULL, studio_media_id TEXT NOT NULL,
                     PRIMARY KEY(device,volume,media_id,revision)
                 );
+                CREATE TABLE IF NOT EXISTS photo_links (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, sha256 TEXT NOT NULL, photo_path TEXT NOT NULL,
+                    PRIMARY KEY(device,volume,media_id,revision)
+                );
                 CREATE TABLE IF NOT EXISTS frame_descriptions (
                     device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
                     revision TEXT NOT NULL, sample_time REAL NOT NULL,
@@ -67,7 +88,45 @@ class Catalogue:
                     tags TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(device,volume,media_id,revision,profile)
                 );
+                CREATE TABLE IF NOT EXISTS speech_transcripts (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, segments TEXT NOT NULL, search_text TEXT NOT NULL,
+                    PRIMARY KEY(device,volume,media_id,revision)
+                );
+                CREATE TABLE IF NOT EXISTS capture_times (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, captured_at_ms INTEGER,
+                    PRIMARY KEY(device,volume,media_id)
+                );
+                CREATE TABLE IF NOT EXISTS device_scope (
+                    device TEXT PRIMARY KEY, complete INTEGER NOT NULL,
+                    reconciled_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS asset_hashes (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, sha256 TEXT NOT NULL,
+                    PRIMARY KEY(device,volume,media_id,revision)
+                );
+                CREATE TABLE IF NOT EXISTS asset_usage (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, profile TEXT NOT NULL, status TEXT NOT NULL,
+                    PRIMARY KEY(device,volume,media_id,revision,profile)
+                );
+                CREATE TABLE IF NOT EXISTS user_events (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS video_scenes (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, scenes TEXT NOT NULL,
+                    PRIMARY KEY(device,volume,media_id,revision)
+                );
+                CREATE TABLE IF NOT EXISTS event_members (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, event_id TEXT NOT NULL,
+                    PRIMARY KEY(device,volume,media_id,revision)
+                );
             """)
+            db.execute('PRAGMA user_version=1')
 
     @contextmanager
     def connect(self):
@@ -130,6 +189,15 @@ class Catalogue:
                     mime=excluded.mime,duration=excluded.duration,sampling_limited=excluded.sampling_limited''',
                     (device, volume, str(item['id']), str(item['revision']),
                      str(item.get('mime', ''))[:200], duration, int(bool(item.get('sampling_limited', False)))))
+                timestamp = item.get('captured_at_ms')
+                if timestamp is not None:
+                    timestamp = int(timestamp)
+                    if timestamp <= 0 or timestamp > 253402300799999:
+                        timestamp = None
+                db.execute('''INSERT INTO capture_times VALUES(?,?,?,?,?)
+                    ON CONFLICT(device,volume,media_id) DO UPDATE SET
+                    revision=excluded.revision,captured_at_ms=excluded.captured_at_ms''',
+                    (device, volume, str(item['id']), str(item['revision']), timestamp))
                 count += 1
             if scan_id:
                 db.execute('INSERT INTO scans VALUES(?,?,?)', (scan_id, digest, count))
@@ -182,13 +250,47 @@ class Catalogue:
     def get_transfer(self, device, volume, media_id, revision):
         self.asset_revision(device, volume, media_id, revision)
         with self.connect() as db:
-            row = db.execute('''SELECT t.*,l.studio_media_id FROM original_transfers t LEFT JOIN studio_links l
+            row = db.execute('''SELECT t.*,l.studio_media_id,p.photo_path FROM original_transfers t LEFT JOIN studio_links l
                 ON t.device=l.device AND t.volume=l.volume AND t.media_id=l.media_id AND t.revision=l.revision
+                LEFT JOIN photo_links p ON t.device=p.device AND t.volume=p.volume
+                AND t.media_id=p.media_id AND t.revision=p.revision
                 WHERE t.device=? AND t.volume=? AND t.media_id=? AND t.revision=?''',
                 (device, volume, media_id, revision)).fetchone()
             if row is None:
                 raise ValueError('No verified original transfer')
             return dict(row)
+
+    def exact_matches(self):
+        with self.connect() as db:
+            rows = db.execute('''SELECT a.name,COALESCE(t.sha256,h.sha256) AS digest FROM assets a
+                LEFT JOIN original_transfers t ON a.device=t.device AND a.volume=t.volume
+                    AND a.media_id=t.media_id AND a.revision=t.revision
+                LEFT JOIN asset_hashes h ON a.device=h.device AND a.volume=h.volume
+                    AND a.media_id=h.media_id AND a.revision=h.revision
+                WHERE a.available=1 AND COALESCE(t.sha256,h.sha256) IS NOT NULL
+                ORDER BY digest,a.name''').fetchall()
+        groups = {}
+        for row in rows:
+            groups.setdefault(row['digest'], []).append(row['name'])
+        return [names for names in groups.values() if len(names) > 1]
+
+    def record_original_hashes(self, device, volume, items):
+        if not isinstance(items, list) or not 1 <= len(items) <= 50:
+            raise ValueError('Choose one to fifty items')
+        with self.connect() as db:
+            for item in items:
+                media_id, revision, digest = item['id'], item['revision'], item['sha256']
+                if (not isinstance(media_id, str) or len(media_id) != 64 or
+                    not isinstance(revision, str) or len(revision) > 200 or
+                    not isinstance(digest, str) or len(digest) != 64 or
+                    any(c not in '0123456789abcdef' for c in media_id + digest)):
+                    raise ValueError('Invalid hash record')
+                exists = db.execute('''SELECT 1 FROM assets WHERE device=? AND volume=? AND media_id=?
+                    AND revision=? AND available=1''', (device, volume, media_id, revision)).fetchone()
+                if not exists:
+                    raise ValueError('An asset changed or is unavailable')
+                db.execute('INSERT OR REPLACE INTO asset_hashes VALUES(?,?,?,?,?)',
+                           (device, volume, media_id, revision, digest))
 
     def link_studio(self, device, volume, media_id, revision, sha256, studio_media_id):
         self.asset_revision(device, volume, media_id, revision)
@@ -202,16 +304,30 @@ class Catalogue:
                 sha256=excluded.sha256,studio_media_id=excluded.studio_media_id''',
                 (device, volume, media_id, revision, sha256, studio_media_id))
 
+    def link_photo(self, device, volume, media_id, revision, sha256, photo_path):
+        self.asset_revision(device, volume, media_id, revision)
+        with self.connect() as db:
+            current = db.execute('''SELECT sha256 FROM original_transfers WHERE device=? AND volume=?
+                AND media_id=? AND revision=?''', (device, volume, media_id, revision)).fetchone()
+            if not current or current['sha256'] != sha256:
+                raise ValueError('Transfer changed')
+            db.execute('''INSERT INTO photo_links VALUES (?,?,?,?,?,?)
+                ON CONFLICT(device,volume,media_id,revision) DO UPDATE SET
+                sha256=excluded.sha256,photo_path=excluded.photo_path''',
+                (device, volume, media_id, revision, sha256, str(photo_path)))
+
     def staging_is_linked(self, staged_path):
         with self.connect() as db:
             row = db.execute('''SELECT COUNT(*) AS total,
-                SUM(CASE WHEN l.studio_media_id IS NULL THEN 1 ELSE 0 END) AS pending
+                SUM(CASE WHEN l.studio_media_id IS NULL AND p.photo_path IS NULL THEN 1 ELSE 0 END) AS pending
                 FROM original_transfers t LEFT JOIN studio_links l
                 ON t.device=l.device AND t.volume=l.volume AND t.media_id=l.media_id AND t.revision=l.revision
+                LEFT JOIN photo_links p ON t.device=p.device AND t.volume=p.volume
+                    AND t.media_id=p.media_id AND t.revision=p.revision
                 WHERE t.staged_path=?''', (str(staged_path),)).fetchone()
             return row['total'] > 0 and row['pending'] == 0
 
-    def cleanup_linked_staging(self, staged_path, staging_root, verify_managed):
+    def cleanup_linked_staging(self, staged_path, staging_root, verify_managed, verify_photo):
         path = Path(staged_path)
         root = Path(staging_root)
         if path.is_symlink() or root.is_symlink():
@@ -223,15 +339,19 @@ class Catalogue:
         from .transfer import digest_file
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            rows = db.execute('''SELECT t.sha256,l.studio_media_id FROM original_transfers t
+            rows = db.execute('''SELECT t.sha256,l.studio_media_id,p.photo_path FROM original_transfers t
                 LEFT JOIN studio_links l ON t.device=l.device AND t.volume=l.volume
                 AND t.media_id=l.media_id AND t.revision=l.revision
+                LEFT JOIN photo_links p ON t.device=p.device AND t.volume=p.volume
+                AND t.media_id=p.media_id AND t.revision=p.revision
                 WHERE t.staged_path=?''', (str(path),)).fetchall()
-            if not rows or any(not row['studio_media_id'] for row in rows):
+            if not rows or any(not row['studio_media_id'] and not row['photo_path'] for row in rows):
                 raise ValueError('A selected item still needs this staging copy')
             checksum = digest_file(path)
             for row in rows:
-                if checksum != row['sha256'] or verify_managed(row['studio_media_id']) != checksum:
+                managed_hash = (verify_managed(row['studio_media_id']) if row['studio_media_id']
+                                else verify_photo(row['photo_path']))
+                if checksum != row['sha256'] or managed_hash != checksum:
                     raise ValueError('A staged or managed copy did not verify')
             path.unlink()
 
@@ -313,7 +433,9 @@ class Catalogue:
         if profile not in ('personal', 'business'):
             raise ValueError('Invalid profile')
         with self.connect() as db:
-            rows = db.execute('SELECT tags,decision FROM candidate_feedback WHERE profile=?', (profile,)).fetchall()
+            rows = db.execute('''SELECT f.tags,f.decision FROM candidate_feedback f JOIN assets a
+                ON a.device=f.device AND a.volume=f.volume AND a.media_id=f.media_id
+                AND a.revision=f.revision WHERE f.profile=? AND a.available=1''', (profile,)).fetchall()
         counts = {}
         for row in rows:
             for tag in set(t.strip() for t in row['tags'].split(',') if t.strip()):
@@ -324,20 +446,130 @@ class Catalogue:
     def revoke_device(self, device):
         with self.connect() as db:
             db.execute('UPDATE assets SET available=0 WHERE device=?', (device,))
+            db.execute('DELETE FROM device_scope WHERE device=?', (device,))
 
-    def search(self, query='', profile='personal', limit=100):
-        if profile not in ('personal', 'business'):
-            raise PermissionError('Phone media unavailable for this profile')
+    def reconcile_camera_scope(self, device, visible_ids, complete):
+        if len(visible_ids) > 20000 or any(
+                not isinstance(value, str) or len(value) != 64 or
+                any(c not in '0123456789abcdef' for c in value) for value in visible_ids):
+            raise ValueError('Invalid Camera scope')
+        with self.connect() as db:
+            db.execute('CREATE TEMP TABLE visible_media (id TEXT PRIMARY KEY)')
+            db.executemany('INSERT OR IGNORE INTO visible_media VALUES(?)', [(value,) for value in visible_ids])
+            # Formerly hidden items need fresh previews before becoming available again.
+            refresh = [row['media_id'] for row in db.execute('''SELECT a.media_id FROM assets a
+                JOIN visible_media v ON a.media_id=v.id
+                WHERE a.device=? AND a.folder='Camera' AND a.available=0''', (device,))]
+            if complete:
+                db.execute('''UPDATE assets SET available=0 WHERE device=? AND folder='Camera'
+                    AND available=1 AND NOT EXISTS
+                    (SELECT 1 FROM visible_media v WHERE v.id=assets.media_id)''', (device,))
+            db.execute('''INSERT INTO device_scope(device,complete) VALUES(?,?)
+                ON CONFLICT(device) DO UPDATE SET complete=excluded.complete,reconciled_at=CURRENT_TIMESTAMP''',
+                (device, int(complete)))
+            return refresh
+
+    def scope_status(self):
         with self.connect() as db:
             return [dict(row) for row in db.execute(
-                '''SELECT a.*,n.tags,n.description,n.review,d.mime,d.duration,d.sampling_limited
+                'SELECT device,complete,reconciled_at FROM device_scope ORDER BY reconciled_at DESC')]
+
+    def search(self, query='', profile='personal', limit=100, usage=None, offset=0):
+        if profile not in ('personal', 'business'):
+            raise PermissionError('Phone media unavailable for this profile')
+        if usage is not None and usage not in ('unused', 'editing', 'used', 'published'):
+            raise ValueError('Invalid usage status')
+        if not isinstance(offset, int) or offset < 0 or offset > 10000000:
+            raise ValueError('Invalid page offset')
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                '''SELECT a.*,n.tags,n.description,n.review,d.mime,d.duration,d.sampling_limited,l.studio_media_id,p.photo_path,c.captured_at_ms,
+                   COALESCE(u.status,'unused') AS usage_status,e.name AS event_name
                    FROM assets a LEFT JOIN notes n
                    ON a.device=n.device AND a.volume=n.volume AND a.media_id=n.media_id
                    LEFT JOIN asset_details d ON a.device=d.device AND a.volume=d.volume
                      AND a.media_id=d.media_id AND a.revision=d.revision
+                   LEFT JOIN studio_links l ON a.device=l.device AND a.volume=l.volume
+                     AND a.media_id=l.media_id AND a.revision=l.revision
+                   LEFT JOIN photo_links p ON a.device=p.device AND a.volume=p.volume
+                     AND a.media_id=p.media_id AND a.revision=p.revision
+                   LEFT JOIN capture_times c ON a.device=c.device AND a.volume=c.volume
+                     AND a.media_id=c.media_id AND a.revision=c.revision
+                   LEFT JOIN speech_transcripts t ON a.device=t.device AND a.volume=t.volume
+                     AND a.media_id=t.media_id AND a.revision=t.revision
+                   LEFT JOIN asset_usage u ON a.device=u.device AND a.volume=u.volume
+                     AND a.media_id=u.media_id AND a.revision=u.revision AND u.profile=?
+                   LEFT JOIN event_members em ON a.device=em.device AND a.volume=em.volume
+                     AND a.media_id=em.media_id AND a.revision=em.revision
+                   LEFT JOIN user_events e ON e.id=em.event_id
                    WHERE a.available=1 AND (a.name LIKE ? OR a.folder LIKE ?
-                   OR n.tags LIKE ? OR n.description LIKE ?) ORDER BY a.captured DESC LIMIT ?''',
-                ('%' + query + '%',) * 4 + (min(max(limit, 1), 500),))]
+                   OR n.tags LIKE ? OR n.description LIKE ? OR t.search_text LIKE ? OR e.name LIKE ?)
+                   AND (? IS NULL OR COALESCE(u.status,'unused')=?)
+                   ORDER BY a.captured DESC,a.device,a.volume,a.media_id LIMIT ? OFFSET ?''',
+                (profile,) + ('%' + query + '%',) * 6 + (usage, usage, min(max(limit, 1), 500), offset))]
+
+    def set_event(self, device, volume, media_id, revision, name):
+        name = name.strip()
+        if len(name) > 200:
+            raise ValueError('Event name is too long')
+        with self.connect() as db:
+            asset = db.execute('''SELECT 1 FROM assets WHERE device=? AND volume=? AND media_id=?
+                AND revision=? AND available=1''', (device, volume, media_id, revision)).fetchone()
+            if not asset:
+                raise ValueError('Asset changed or unavailable')
+            if not name:
+                db.execute('DELETE FROM event_members WHERE device=? AND volume=? AND media_id=? AND revision=?',
+                           (device, volume, media_id, revision))
+                return
+            event_id = hashlib.sha256(name.casefold().encode('utf-8')).hexdigest()
+            db.execute('INSERT OR IGNORE INTO user_events VALUES(?,?)', (event_id, name))
+            db.execute('INSERT OR REPLACE INTO event_members VALUES(?,?,?,?,?)',
+                       (device, volume, media_id, revision, event_id))
+
+    def set_usage(self, device, volume, media_id, revision, profile, status):
+        if profile not in ('personal', 'business') or status not in ('unused', 'editing', 'used', 'published'):
+            raise ValueError('Invalid usage')
+        with self.connect() as db:
+            row = db.execute('''SELECT 1 FROM assets WHERE device=? AND volume=? AND media_id=?
+                AND revision=? AND available=1''', (device, volume, media_id, revision)).fetchone()
+            if not row:
+                raise ValueError('Asset changed or unavailable')
+            db.execute('INSERT OR REPLACE INTO asset_usage VALUES(?,?,?,?,?,?)',
+                       (device, volume, media_id, revision, profile, status))
+
+    def save_transcript(self, device, volume, media_id, revision, segments):
+        if not isinstance(segments, list) or len(segments) > 10000:
+            raise ValueError('Invalid transcript')
+        text = ' '.join(str(segment.get('text', '')) for segment in segments)[:500000]
+        self.asset_revision(device, volume, media_id, revision)
+        with self.connect() as db:
+            db.execute('INSERT OR REPLACE INTO speech_transcripts VALUES(?,?,?,?,?,?)',
+                       (device, volume, media_id, revision, json.dumps(segments, ensure_ascii=False), text))
+
+    def transcript(self, device, volume, media_id, revision):
+        with self.connect() as db:
+            row = db.execute('''SELECT segments FROM speech_transcripts WHERE device=? AND volume=?
+                AND media_id=? AND revision=?''', (device, volume, media_id, revision)).fetchone()
+            return json.loads(row['segments']) if row else []
+
+    def save_scenes(self, device, volume, media_id, revision, scenes):
+        if not isinstance(scenes, list) or len(scenes) > 10000:
+            raise ValueError('Invalid scenes')
+        import math
+        for scene in scenes:
+            start, end = float(scene['start']), float(scene['end'])
+            if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start:
+                raise ValueError('Invalid scene range')
+        self.asset_revision(device, volume, media_id, revision)
+        with self.connect() as db:
+            db.execute('INSERT OR REPLACE INTO video_scenes VALUES(?,?,?,?,?)',
+                       (device, volume, media_id, revision, json.dumps(scenes)))
+
+    def scenes(self, device, volume, media_id, revision):
+        with self.connect() as db:
+            row = db.execute('''SELECT scenes FROM video_scenes WHERE device=? AND volume=?
+                AND media_id=? AND revision=?''', (device, volume, media_id, revision)).fetchone()
+            return json.loads(row['scenes']) if row else []
 
     def update_notes(self, device, volume, media_id, revision, *, tags=None, description=None,
                      review='pending', active=None, offline=None, unsupported=None):

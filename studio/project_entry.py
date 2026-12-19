@@ -2,6 +2,8 @@
 import argparse
 import json
 import os
+import math
+import re
 import sys
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -22,6 +24,36 @@ def request(method, url, body=None):
         raise RuntimeError(f'The studio returned HTTP {exc.code}: {detail}') from exc
     except (URLError, TimeoutError) as exc:
         raise RuntimeError('The local studio or n8n is unavailable. Start the studio and check the workflow is published.') from exc
+
+
+def validate_private_edit(body):
+    allowed = {'request_id', 'clips', 'transition', 'narration_media_id',
+               'narration_start', 'narration_gain', 'source_audio_gain'}
+    if not isinstance(body, dict) or set(body) - allowed:
+        raise ValueError('Private edits accept only the documented edit fields')
+    if not isinstance(body.get('request_id'), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', body['request_id']):
+        raise ValueError('Use a generic private edit request ID')
+    clips = body.get('clips')
+    if not isinstance(clips, list) or not 1 <= len(clips) <= 30:
+        raise ValueError('Choose one to thirty clips')
+    for clip in clips:
+        if not isinstance(clip, dict) or set(clip) != {'media_id', 'start', 'end'}:
+            raise ValueError('A clip must contain only its media ID, start and end')
+        if not isinstance(clip['media_id'], str) or not re.fullmatch(r'[a-f0-9-]{36}', clip['media_id']):
+            raise ValueError('Use a private Studio media ID')
+        for name in ('start', 'end'):
+            if isinstance(clip[name], bool) or not isinstance(clip[name], (int, float)) or not math.isfinite(clip[name]):
+                raise ValueError('Clip times must be finite numbers')
+    if body.get('transition', 'cut') not in ('cut', 'fade'):
+        raise ValueError('Choose a cut or fade transition')
+    narration = body.get('narration_media_id')
+    if narration is not None and (not isinstance(narration, str) or not re.fullmatch(r'[a-f0-9-]{36}', narration)):
+        raise ValueError('Use a private Studio narration ID')
+    for name in ('narration_start', 'narration_gain', 'source_audio_gain'):
+        if name in body and (isinstance(body[name], bool) or not isinstance(body[name], (int, float))
+                             or not math.isfinite(body[name])):
+            raise ValueError('Audio settings must be finite numbers')
+    return body
 
 
 def main():
@@ -68,10 +100,15 @@ def main():
             'request_id': args.request_id, 'title': args.title,
             'profile': args.profile, 'brief': args.brief})
     elif args.command == 'edit':
+        if private:
+            content_root = Path(os.environ.get('PHONE_MEDIA_CONTENT_ROOT',
+                                os.environ.get('STUDIO_CONTENT_ROOT', r'D:\Social Contents'))).resolve()
+            if not Path(args.edit_file).resolve().is_relative_to(content_root):
+                raise ValueError('Choose a private edit file in the content folder')
         with open(args.edit_file, encoding='utf-8-sig') as source:
             edit_body = json.load(source)
-        if private and edit_body.get('revision_notes'):
-            raise ValueError('Private edit notes must not be sent to n8n')
+        if private:
+            edit_body = validate_private_edit(edit_body)
         webhook = 'http://127.0.0.1:5678/webhook/content-studio/project-edit'
         result = request('POST', webhook,
                          {'project_id': ('phone-private-' + args.project_id if private else args.project_id),

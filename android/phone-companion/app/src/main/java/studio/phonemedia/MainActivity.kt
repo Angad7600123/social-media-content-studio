@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.content.pm.PackageManager
 import android.provider.OpenableColumns
 import android.provider.DocumentsContract
@@ -18,6 +19,11 @@ import android.widget.LinearLayout
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.ScrollView
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequest
+import androidx.work.WorkManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -30,6 +36,7 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
@@ -39,13 +46,11 @@ import java.util.zip.ZipOutputStream
 class MainActivity : Activity() {
     private val selected = mutableListOf<Uri>()
     private val selectedRevisions = mutableMapOf<Uri, String>()
+    private var pendingCheckpoint: CameraScanner.Checkpoint? = null
     private lateinit var status: TextView
-    private val deviceId by lazy {
-        val preferences = getSharedPreferences("phone_media", MODE_PRIVATE)
-        preferences.getString("device_id", null) ?: UUID.randomUUID().toString().also {
-            preferences.edit().putString("device_id", it).apply()
-        }
-    }
+    @Volatile private var hashingCancelled = false
+    @Volatile private var hashingInProgress = false
+    private val deviceId by lazy { CameraScanner.deviceId(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,6 +64,15 @@ class MainActivity : Activity() {
             textSize = 18f
         }
         panel.addView(status)
+        val previousCount = getSharedPreferences("phone_media", MODE_PRIVATE).getInt("camera_pending_count", -1)
+        if (previousCount >= 0) panel.addView(TextView(this).apply {
+            text = "Last background check found up to $previousCount new Camera items. It did not send files."
+        })
+        if (!getSharedPreferences("phone_media", MODE_PRIVATE).getBoolean("camera_scope_complete", true)) {
+            panel.addView(TextView(this).apply {
+                text = "More than 20,000 Camera items are visible. The laptop could not fully reconcile removed or restricted items."
+            })
+        }
         panel.addView(Button(this).apply {
             text = "Choose photos and videos"
             setOnClickListener {
@@ -71,20 +85,216 @@ class MainActivity : Activity() {
                 startActivityForResult(intent, 1)
             }
         })
+        panel.addView(Button(this).apply {
+            text = "Find new Camera media"
+            setOnClickListener {
+                if (!CameraScanner.hasAccess(this@MainActivity)) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setMessage("Allow access to photos and videos so this app can find new Camera items. Android may offer full or selected-item access. The app scans only DCIM/Camera.")
+                        .setPositiveButton("Choose access") { _, _ -> requestMediaAccess() }
+                        .setNegativeButton("Cancel", null).show()
+                    return@setOnClickListener
+                }
+                status.text = "Looking for Camera items…"
+                Thread {
+                    try {
+                        val result = CameraScanner.find(this@MainActivity)
+                        runOnUiThread {
+                            selected.clear()
+                            selected.addAll(result.first)
+                            selectedRevisions.clear()
+                            pendingCheckpoint = result.second
+                            status.text = if (selected.isEmpty()) "No new permitted Camera items found."
+                                else "${selected.size} Camera items found. Send previews to advance the scan."
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread { status.text = "Camera scan could not complete. Check media access." }
+                    }
+                }.start()
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "Enable background Camera count"
+            setOnClickListener {
+                if (!CameraScanner.hasAccess(this@MainActivity)) {
+                    status.text = "First grant media access using Find new Camera media."
+                    return@setOnClickListener
+                }
+                val constraints = Constraints.Builder().setRequiresCharging(true)
+                    .setRequiredNetworkType(NetworkType.UNMETERED).build()
+                val work = PeriodicWorkRequest.Builder(CameraCountWorker::class.java, 6, TimeUnit.HOURS)
+                    .setConstraints(constraints).build()
+                WorkManager.getInstance(this@MainActivity).enqueueUniquePeriodicWork(
+                    "phone-media-camera-count", ExistingPeriodicWorkPolicy.UPDATE, work)
+                status.text = "Background counting enabled while charging on unmetered Wi-Fi. Previews are not sent automatically."
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "Stop background Camera count"
+            setOnClickListener {
+                WorkManager.getInstance(this@MainActivity).cancelUniqueWork("phone-media-camera-count")
+                status.text = "Background counting stopped."
+            }
+        })
         val address = EditText(this).apply { hint = "Laptop address, for example 192.168.1.2:8766" }
         val fingerprint = EditText(this).apply { hint = "Certificate SHA-256 from laptop" }
         val code = EditText(this).apply {
             hint = "One-time code from laptop"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        val link = intent?.data
+        if (link?.scheme == "phonemedia" && link.host == "pair") {
+            val hostValue = link.getQueryParameter("h") ?: ""
+            val pinValue = try {
+                android.util.Base64.decode(link.getQueryParameter("p") ?: "",
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            } catch (e: Exception) { "" }
+            val codeValue = link.getQueryParameter("c") ?: ""
+            if (hostValue.length <= 64 && pinValue.matches(Regex("[a-f0-9]{64}")) &&
+                codeValue.matches(Regex("[A-Za-z0-9_-]{32,128}"))) {
+                address.setText(hostValue)
+                fingerprint.setText(pinValue)
+                code.setText(codeValue)
+                status.text = "Connection details received. Choose the matching action below."
+            }
+        }
         panel.addView(address)
         panel.addView(fingerprint)
         panel.addView(code)
         panel.addView(Button(this).apply {
+            text = "Pair for automatic previews"
+            setOnClickListener {
+                val host = address.text.toString().trim().removePrefix("https://").trimEnd('/')
+                val pin = fingerprint.text.toString().trim().lowercase()
+                val token = code.text.toString().trim()
+                if (!host.matches(Regex("[0-9.]+:[0-9]{1,5}")) ||
+                    !pin.matches(Regex("[a-f0-9]{64}")) || token.length < 32) {
+                    status.text = "Enter the paired receiver address, fingerprint and pairing code."
+                    return@setOnClickListener
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setMessage("Pair with this laptop for future Camera preview transfers? Pairing alone does not start automatic transfers.")
+                    .setPositiveButton("Pair") { _, _ ->
+                        status.text = "Pairing…"
+                        Thread {
+                            try {
+                                PairedClient.pair(this@MainActivity, host, pin, token)
+                                runOnUiThread { code.setText(""); status.text = "Paired. Automatic preview sync remains off until enabled." }
+                            } catch (e: Exception) {
+                                runOnUiThread { status.text = "Pairing failed. Check the laptop details." }
+                            }
+                        }.start()
+                    }.setNegativeButton("Cancel", null).show()
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "Enable automatic Camera previews"
+            setOnClickListener {
+                if (!CameraScanner.hasAccess(this@MainActivity)) {
+                    status.text = "First grant media access using Find new Camera media."
+                    return@setOnClickListener
+                }
+                val paired = try { PairingStore.load(this@MainActivity) != null } catch (e: Exception) { false }
+                if (!paired) { status.text = "Pair with the laptop first."; return@setOnClickListener }
+                AlertDialog.Builder(this@MainActivity)
+                    .setMessage("Automatically send Camera previews and metadata to the paired laptop while charging on unmetered Wi-Fi? Originals remain on the phone.")
+                    .setPositiveButton("Enable") { _, _ ->
+                        val constraints = Constraints.Builder().setRequiresCharging(true)
+                            .setRequiredNetworkType(NetworkType.UNMETERED).build()
+                        val work = PeriodicWorkRequest.Builder(CameraSyncWorker::class.java, 6, TimeUnit.HOURS)
+                            .setConstraints(constraints).build()
+                        WorkManager.getInstance(this@MainActivity).cancelUniqueWork("phone-media-camera-count")
+                        WorkManager.getInstance(this@MainActivity).enqueueUniquePeriodicWork(
+                            "phone-media-camera-sync", ExistingPeriodicWorkPolicy.UPDATE, work)
+                        status.text = "Automatic Camera previews enabled. Timing depends on Android."
+                    }.setNegativeButton("Cancel", null).show()
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "Stop automatic previews and unpair"
+            setOnClickListener {
+                WorkManager.getInstance(this@MainActivity).cancelUniqueWork("phone-media-camera-sync")
+                status.text = "Removing pairing…"
+                Thread {
+                    val remote = try { PairedClient.unpair(this@MainActivity) } catch (e: Exception) {
+                        try { PairingStore.clear(this@MainActivity) } catch (_: Exception) {}
+                        false
+                    }
+                    runOnUiThread {
+                        status.text = if (remote) "Automatic previews stopped and pairing removed."
+                        else "Pairing removed on the phone. Revoke it on the laptop if it was offline."
+                    }
+                }.start()
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "Compare selected files by hash"
+            setOnClickListener {
+                if (hashingInProgress) { status.text = "A hash comparison is already running."; return@setOnClickListener }
+                if (selected.isEmpty() || selected.size > 50) {
+                    status.text = "Choose between one and 50 items already in the laptop catalogue."
+                    return@setOnClickListener
+                }
+                if (checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setMessage("Android requires media location permission to read original bytes. The app sends hashes to your paired laptop, not original files.")
+                        .setPositiveButton("Request permission") { _, _ ->
+                            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_MEDIA_LOCATION), 4)
+                        }.setNegativeButton("Cancel", null).show()
+                    return@setOnClickListener
+                }
+                val inputs = selected.toList()
+                AlertDialog.Builder(this@MainActivity)
+                    .setMessage("Read each selected file completely to compare hashes? This can take time and battery. No originals will be sent.")
+                    .setPositiveButton("Compare") { _, _ ->
+                        hashingCancelled = false
+                        hashingInProgress = true
+                        status.text = "Comparing selected files…"
+                        Thread {
+                            try {
+                                val records = JSONArray()
+                                inputs.forEach { uri ->
+                                    if (hashingCancelled) error("Stopped")
+                                    val revision = MediaIdentity.revision(this@MainActivity, uri)
+                                        ?: error("File revision unavailable")
+                                    val media = MediaIdentity.mediaUri(this@MainActivity, uri)
+                                        ?: error("Original media unavailable")
+                                    val original = MediaStore.setRequireOriginal(media)
+                                    val digest = MessageDigest.getInstance("SHA-256")
+                                    contentResolver.openInputStream(original)?.use { input ->
+                                        val buffer = ByteArray(1024 * 1024)
+                                        while (true) {
+                                            if (hashingCancelled) error("Stopped")
+                                            val count = input.read(buffer)
+                                            if (count < 0) break
+                                            digest.update(buffer, 0, count)
+                                        }
+                                    } ?: error("Cannot open original")
+                                    check(MediaIdentity.revision(this@MainActivity, uri) == revision)
+                                    records.put(JSONObject().put("id", MediaIdentity.assetId(this@MainActivity, uri))
+                                        .put("revision", revision)
+                                        .put("sha256", digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }))
+                                }
+                                if (hashingCancelled) error("Stopped")
+                                PairedClient.sendHashes(this@MainActivity, records)
+                                runOnUiThread { status.text = "Hashes recorded on the laptop. Review matches there." }
+                            } catch (e: Exception) {
+                                runOnUiThread { status.text = "Hash comparison stopped or failed. Ensure these items were indexed and unchanged." }
+                            } finally { hashingInProgress = false }
+                        }.start()
+                    }.setNegativeButton("Cancel", null).show()
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "Stop hash comparison"
+            setOnClickListener { hashingCancelled = true; status.text = "Stopping hash comparison…" }
+        })
+        panel.addView(Button(this).apply {
             text = "Send selected previews to laptop"
             setOnClickListener {
                 if (selected.isEmpty()) { status.text = "Choose media first."; return@setOnClickListener }
-                val host = address.text.toString().trim()
+                val host = address.text.toString().trim().removePrefix("https://").trimEnd('/')
                 val pin = fingerprint.text.toString().trim().lowercase()
                 val token = code.text.toString().trim()
                 if (!host.matches(Regex("[0-9.]+:[0-9]{1,5}")) ||
@@ -93,15 +303,28 @@ class MainActivity : Activity() {
                     return@setOnClickListener
                 }
                 val inputs = selected.toList()
+                val checkpoint = pendingCheckpoint
+                if (inputs.size > 50 || cacheDir.usableSpace < 250_000_000L) {
+                    status.text = "Choose up to 50 items and ensure at least 250 MB is free."
+                    return@setOnClickListener
+                }
                 status.text = "Preparing selected previews…"
                 Thread {
                     val tmp = java.io.File.createTempFile("phone-previews-", ".zip", cacheDir)
                     try {
                         tmp.outputStream().use { createBundle(it, inputs) }
                         sendBundle(host, pin, token, tmp)
+                        val advanced = if (checkpoint == null) true else try {
+                            CameraScanner.commit(this@MainActivity, checkpoint)
+                            true
+                        } catch (e: Exception) { false }
                         runOnUiThread {
+                            if (checkpoint != null && advanced) {
+                                if (pendingCheckpoint == checkpoint) pendingCheckpoint = null
+                            }
                             code.setText("")
-                            status.text = "Selected previews sent to the laptop. Originals remain on the phone."
+                            status.text = if (advanced) "Selected previews sent to the laptop. Originals remain on the phone."
+                                else "Previews sent. The Camera index changed and will be checked again."
                         }
                     } catch (e: Exception) {
                         runOnUiThread { status.text = "Connection or preview transfer failed. Check the laptop session." }
@@ -125,12 +348,12 @@ class MainActivity : Activity() {
             setOnClickListener {
                 if (selected.size != 1) { status.text = "Choose exactly one item."; return@setOnClickListener }
                 val uri = selected.single()
-                val revision = selectedRevisions[uri]
+                val revision = selectedRevisions[uri] ?: MediaIdentity.revision(this@MainActivity, uri)
                 if (revision == null) {
-                    status.text = "First send a preview for this selection to establish its revision."
+                    status.text = "This provider cannot supply a verifiable revision for the selected file."
                     return@setOnClickListener
                 }
-                val host = address.text.toString().trim()
+                val host = address.text.toString().trim().removePrefix("https://").trimEnd('/')
                 val pin = fingerprint.text.toString().trim().lowercase()
                 val token = code.text.toString().trim()
                 if (!host.matches(Regex("[0-9.]+:[0-9]{1,5}")) ||
@@ -171,12 +394,17 @@ class MainActivity : Activity() {
         if (requestCode == 1) {
             selected.clear()
             selectedRevisions.clear()
+            pendingCheckpoint = null
             data.clipData?.let { clips -> for (i in 0 until clips.itemCount) selected.add(clips.getItemAt(i).uri) }
             if (selected.isEmpty()) data.data?.let { selected.add(it) }
             status.text = "${selected.size} items selected. Save a preview bundle when ready."
         } else if (requestCode == 2) {
             val destination = data.data ?: return
             val inputs = selected.toList()
+            if (inputs.size > 50) {
+                status.text = "Choose up to 50 items per bundle."
+                return
+            }
             status.text = "Preparing previews…"
             Thread {
                 try {
@@ -190,34 +418,18 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openPinned(host: String, pin: String, path: String): HttpsURLConnection {
-        val parts = host.split(":")
-        require(parts.size == 2 && parts[1].toInt() in 1..65535)
-        val address = InetAddress.getByName(parts[0])
-        require(address is Inet4Address && address.isSiteLocalAddress)
-        val manager = object : X509TrustManager {
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
-                throw java.security.cert.CertificateException("Client certificates are not accepted")
-            }
-            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-                if (chain.isEmpty()) throw java.security.cert.CertificateException("Missing server certificate")
-                val actual = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
-                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                if (!MessageDigest.isEqual(actual.toByteArray(), pin.toByteArray()))
-                    throw java.security.cert.CertificateException("Certificate does not match")
-            }
-        }
-        val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(manager), null) }
-        val connection = URL("https://$host$path").openConnection() as HttpsURLConnection
-        connection.sslSocketFactory = context.socketFactory
-        connection.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
-        connection.connectTimeout = 15000
-        connection.readTimeout = 60000
-        connection.requestMethod = "POST"
-        connection.doOutput = true
-        return connection
+    private fun requestMediaAccess() {
+        val permissions = if (Build.VERSION.SDK_INT >= 34) arrayOf(
+            "android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO",
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
+        else if (Build.VERSION.SDK_INT >= 33) arrayOf(
+            "android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO")
+        else arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        requestPermissions(permissions, 3)
     }
+
+    private fun openPinned(host: String, pin: String, path: String): HttpsURLConnection =
+        PinnedConnection.openPinned(host, pin, path)
 
     private fun sendBundle(host: String, pin: String, token: String, file: java.io.File) {
         require(file.length() in 1L..100_000_000L)
@@ -233,20 +445,8 @@ class MainActivity : Activity() {
     }
 
     private fun sendOriginal(host: String, pin: String, token: String, selectedUri: Uri, revision: String) {
-        fun currentRevision(): String {
-            contentResolver.query(selectedUri, null, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val modified = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                    val size = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (modified >= 0 && size >= 0 && !cursor.isNull(modified) && !cursor.isNull(size))
-                        return "${cursor.getLong(modified)}-${cursor.getLong(size)}"
-                }
-            }
-            error("Cannot verify that the selected file is unchanged")
-        }
-        require(currentRevision() == revision)
-        val mediaUri = if (selectedUri.authority == MediaStore.AUTHORITY) selectedUri
-                       else MediaStore.getMediaUri(this, selectedUri) ?: error("Original media unavailable")
+        require(MediaIdentity.revision(this, selectedUri) == revision)
+        val mediaUri = MediaIdentity.mediaUri(this, selectedUri) ?: error("Original media unavailable")
         val original = MediaStore.setRequireOriginal(mediaUri)
         val digest = MessageDigest.getInstance("SHA-256")
         var length = 0L
@@ -261,10 +461,9 @@ class MainActivity : Activity() {
             }
         } ?: error("Cannot open original")
         require(length > 0)
-        require(currentRevision() == revision)
+        require(MediaIdentity.revision(this, selectedUri) == revision)
         val checksum = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        val identity = MessageDigest.getInstance("SHA-256").digest(selectedUri.toString().toByteArray())
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val identity = MediaIdentity.assetId(this, selectedUri)
         val connection = openPinned(host, pin, "/original")
         try {
             connection.setFixedLengthStreamingMode(length)
@@ -284,86 +483,8 @@ class MainActivity : Activity() {
     }
 
     private fun createBundle(output: OutputStream, inputs: List<Uri>) {
-        val items = JSONArray()
-        ZipOutputStream(output).use { zip ->
-            inputs.forEachIndexed { index, uri ->
-                val mime = contentResolver.getType(uri) ?: return@forEachIndexed
-                val info = contentResolver.query(uri, null, null, null, null)
-                var name = "item-$index"
-                var size = 0L
-                var modified: Long? = null
-                var taken: Long? = null
-                var folder = "Selected"
-                info?.use {
-                    if (it.moveToFirst()) {
-                        val nameColumn = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        val sizeColumn = it.getColumnIndex(OpenableColumns.SIZE)
-                        val modifiedColumn = it.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                        val takenColumn = it.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
-                        val pathColumn = it.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
-                        if (nameColumn >= 0) name = it.getString(nameColumn) ?: name
-                        if (sizeColumn >= 0 && !it.isNull(sizeColumn)) size = it.getLong(sizeColumn)
-                        if (modifiedColumn >= 0 && !it.isNull(modifiedColumn)) modified = it.getLong(modifiedColumn)
-                        if (takenColumn >= 0 && !it.isNull(takenColumn)) taken = it.getLong(takenColumn)
-                        if (pathColumn >= 0 && !it.isNull(pathColumn)) {
-                            val relative = (it.getString(pathColumn) ?: "").trim('/').lowercase()
-                            folder = if (relative == "dcim/camera") "Camera" else "Other"
-                        }
-                    }
-                }
-                val assetId = MessageDigest.getInstance("SHA-256").digest(uri.toString().toByteArray())
-                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                val revision = modified?.let { "$it-$size" } ?: UUID.randomUUID().toString()
-                selectedRevisions[uri] = revision
-                val capture = taken?.takeIf { it > 0 }?.let {
-                    Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate().toString()
-                }
-                val item = JSONObject().put("id", assetId).put("revision", revision)
-                    .put("folder", folder).put("name", name).put("size", size)
-                    .put("mime", mime).put("captured", capture ?: JSONObject.NULL)
-                val frames = JSONArray()
-                if (mime.startsWith("image/")) {
-                    val bitmap = contentResolver.loadThumbnail(uri, android.util.Size(768, 768), null)
-                    writeFrame(zip, bitmap, "previews/$index.jpg")
-                    frames.put(JSONObject().put("path", "previews/$index.jpg").put("time", 0))
-                } else if (mime.startsWith("video/")) {
-                    val retriever = MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(this, uri)
-                        val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                        item.put("duration_seconds", duration / 1000.0)
-                        var ms = 0L
-                        var frame = 0
-                        while (ms < duration && frame < 120) {
-                            val bitmap = retriever.getScaledFrameAtTime(ms * 1000, MediaMetadataRetriever.OPTION_CLOSEST, 432, 768)
-                            if (bitmap != null) {
-                                val path = "previews/$index-$frame.jpg"
-                                writeFrame(zip, bitmap, path)
-                                frames.put(JSONObject().put("path", path).put("time", ms / 1000.0))
-                            }
-                            ms += 5000
-                            frame++
-                        }
-                        item.put("sampling_limited", ms < duration)
-                    } finally { retriever.release() }
-                } else return@forEachIndexed
-                item.put("frames", frames)
-                items.put(item)
-            }
-            val manifest = JSONObject().put("device", deviceId).put("volume", "selection")
-                .put("scan_id", UUID.randomUUID().toString()).put("items", items)
-            zip.putNextEntry(ZipEntry("manifest.json"))
-            zip.write(manifest.toString().toByteArray(Charsets.UTF_8))
-            zip.closeEntry()
-        }
-    }
-
-    private fun writeFrame(zip: ZipOutputStream, bitmap: Bitmap, path: String) {
-        val buffer = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 80, buffer)
-        bitmap.recycle()
-        zip.putNextEntry(ZipEntry(path))
-        zip.write(buffer.toByteArray())
-        zip.closeEntry()
+        val writer = PreviewBundleWriter(this, deviceId)
+        writer.createBundle(output, inputs)
+        selectedRevisions.putAll(writer.selectedRevisions)
     }
 }

@@ -1,0 +1,149 @@
+package studio.phonemedia
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONObject
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+data class Pairing(val host: String, val pin: String, val token: String)
+
+object PairingStore {
+    private const val alias = "phone-media-pairing-v1"
+
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = store.getKey(alias, null)
+        if (existing is SecretKey) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        return generator.generateKey()
+    }
+
+    fun save(context: Context, pairing: Pairing) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val payload = JSONObject().put("host", pairing.host).put("pin", pairing.pin)
+            .put("token", pairing.token).toString().toByteArray(Charsets.UTF_8)
+        val encrypted = cipher.doFinal(payload)
+        val preferences = context.getSharedPreferences("phone_media_pairing", Context.MODE_PRIVATE)
+        check(preferences.edit().putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString("data", Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit())
+    }
+
+    fun load(context: Context): Pairing? {
+        val preferences = context.getSharedPreferences("phone_media_pairing", Context.MODE_PRIVATE)
+        val encoded = preferences.getString("data", null) ?: return null
+        val iv = preferences.getString("iv", null) ?: return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
+        val payload = JSONObject(String(cipher.doFinal(Base64.decode(encoded, Base64.NO_WRAP)), Charsets.UTF_8))
+        return Pairing(payload.getString("host"), payload.getString("pin"), payload.getString("token"))
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences("phone_media_pairing", Context.MODE_PRIVATE).edit().clear().commit()
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
+    }
+}
+
+object PairedClient {
+    fun pair(context: Context, host: String, pin: String, code: String) {
+        val connection = PinnedConnection.openPinned(host, pin, "/pair")
+        try {
+            connection.setFixedLengthStreamingMode(0)
+            connection.setRequestProperty("X-Phone-Code", code)
+            connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
+            connection.outputStream.close()
+            if (connection.responseCode != 200) error("Pairing failed")
+            val payload = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val token = JSONObject(payload).getString("token")
+            require(token.length in 32..256)
+            PairingStore.save(context, Pairing(host, pin, token))
+        } finally { connection.disconnect() }
+    }
+
+    fun send(context: Context, file: File, stopped: () -> Boolean = { false }) {
+        val pairing = PairingStore.load(context) ?: error("Phone is not paired")
+        require(file.length() in 1L..100_000_000L)
+        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, "/preview-bundle")
+        try {
+            connection.setFixedLengthStreamingMode(file.length())
+            connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
+            connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
+            connection.setRequestProperty("Content-Type", "application/zip")
+            connection.outputStream.use { output ->
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(1024 * 1024)
+                    while (true) {
+                        if (stopped()) error("Transfer stopped")
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            if (connection.responseCode != 200) error("Preview transfer failed")
+            connection.inputStream.close()
+        } finally { connection.disconnect() }
+    }
+
+    fun reconcile(context: Context, ids: Collection<String>, complete: Boolean): Set<String> {
+        val pairing = PairingStore.load(context) ?: error("Phone is not paired")
+        val body = JSONObject().put("ids", org.json.JSONArray(ids)).put("complete", complete)
+            .toString().toByteArray(Charsets.UTF_8)
+        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, "/scope")
+        try {
+            connection.setFixedLengthStreamingMode(body.size)
+            connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
+            connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.outputStream.use { it.write(body) }
+            if (connection.responseCode != 200) error("Camera scope reconciliation failed")
+            val payload = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val values = JSONObject(payload).getJSONArray("refresh")
+            return (0 until values.length()).map { values.getString(it) }.toSet()
+        } finally { connection.disconnect() }
+    }
+
+    fun sendHashes(context: Context, items: org.json.JSONArray) {
+        val pairing = PairingStore.load(context) ?: error("Phone is not paired")
+        val body = JSONObject().put("volume", "selection").put("items", items).toString().toByteArray(Charsets.UTF_8)
+        require(body.size <= 100_000)
+        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, "/hashes")
+        try {
+            connection.setFixedLengthStreamingMode(body.size)
+            connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
+            connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.outputStream.use { it.write(body) }
+            if (connection.responseCode != 200) error("Hash recording failed")
+            connection.inputStream.close()
+        } finally { connection.disconnect() }
+    }
+
+    fun unpair(context: Context): Boolean {
+        val pairing = PairingStore.load(context) ?: return false
+        var remote = false
+        try {
+            val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, "/unpair")
+            try {
+                connection.setFixedLengthStreamingMode(0)
+                connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
+                connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
+                connection.outputStream.close()
+                remote = connection.responseCode == 200
+            } finally { connection.disconnect() }
+        } finally { PairingStore.clear(context) }
+        return remote
+    }
+}

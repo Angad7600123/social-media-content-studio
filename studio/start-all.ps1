@@ -11,6 +11,16 @@ $env:N8N_LISTEN_ADDRESS = '127.0.0.1'
 $env:N8N_DIAGNOSTICS_ENABLED = 'false'
 $env:OLLAMA_HOST = '127.0.0.1:11434'
 $env:OLLAMA_NO_CLOUD = '1'
+$phoneAutostart = Join-Path $projectRoot 'studio\phone_media\receiver_autostart.py'
+if ((Test-Path -LiteralPath $phoneAutostart) -and $env:STUDIO_CONTENT_ROOT) {
+    Push-Location -LiteralPath $projectRoot
+    try {
+        & $python -m studio.phone_media.receiver_autostart --content-root $env:STUDIO_CONTENT_ROOT
+    } finally {
+        Pop-Location
+    }
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'The optional paired phone receiver did not start.' }
+}
 $ollama = 'C:\Users\singh\AppData\Local\Programs\Ollama\ollama.exe'
 
 function Test-LocalService($uri) {
