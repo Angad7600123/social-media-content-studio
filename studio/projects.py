@@ -1,6 +1,7 @@
 """Persistent creative projects and their shared editing jobs."""
 import json
 import uuid
+import http.client
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
@@ -92,6 +93,29 @@ def make_router(connect, lock, edit_model, create_job):
 
     @router.post('/projects/{project_id}/edits')
     def start_edit(project_id: str, body: edit_model, tasks: BackgroundTasks):
+        if project_id.startswith('phone-private-'):
+            identifier = project_id.removeprefix('phone-private-')
+            try:
+                if str(uuid.UUID(identifier)) != identifier:
+                    raise ValueError('Invalid private project')
+            except ValueError as exc:
+                raise HTTPException(400, 'Invalid private project') from exc
+            if body.revision_notes:
+                raise HTTPException(400, 'Private edit notes must not be sent through n8n')
+            connection = http.client.HTTPConnection('127.0.0.1', 8767, timeout=130)
+            try:
+                connection.request('POST', '/projects/' + identifier + '/edits',
+                                   body.model_dump_json().encode('utf-8'),
+                                   {'Content-Type': 'application/json'})
+                response = connection.getresponse()
+                payload = response.read(65536)
+                if response.status != 200:
+                    raise HTTPException(response.status, 'Private phone edit was not accepted')
+                return json.loads(payload)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(503, 'Private phone studio is unavailable') from exc
+            finally:
+                connection.close()
         with connect() as db:
             if not db.execute('SELECT 1 FROM creative_projects WHERE id=?', (project_id,)).fetchone():
                 raise HTTPException(404, 'Project not found')

@@ -1,6 +1,7 @@
 """Codex-facing entry to the local studio and the n8n project edit workflow."""
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -56,7 +57,8 @@ def main():
     approve.add_argument('--preview-sha256', required=True)
     approve.add_argument('--notes', default='Approved in Codex')
     args = parser.parse_args()
-    worker = 'http://127.0.0.1:8765'
+    private = os.environ.get('STUDIO_PHONE_MEDIA_PRIVATE') == '1'
+    worker = 'http://127.0.0.1:8767' if private else 'http://127.0.0.1:8765'
     if args.command == 'list':
         result = request('GET', worker + '/projects')
     elif args.command == 'show':
@@ -68,8 +70,12 @@ def main():
     elif args.command == 'edit':
         with open(args.edit_file, encoding='utf-8-sig') as source:
             edit_body = json.load(source)
-        result = request('POST', 'http://127.0.0.1:5678/webhook/content-studio/project-edit',
-                         {'project_id': args.project_id, 'edit': edit_body})
+        if private and edit_body.get('revision_notes'):
+            raise ValueError('Private edit notes must not be sent to n8n')
+        webhook = 'http://127.0.0.1:5678/webhook/content-studio/project-edit'
+        result = request('POST', webhook,
+                         {'project_id': ('phone-private-' + args.project_id if private else args.project_id),
+                          'edit': edit_body})
     elif args.command == 'revise':
         with open(args.edit_file, encoding='utf-8-sig') as source:
             edit_body = json.load(source)

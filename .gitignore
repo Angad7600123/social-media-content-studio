@@ -23,6 +23,7 @@ studio/n8n-*-import.json
 !studio/phone_media/
 studio/phone_media/*
 !studio/phone_media/*.py
+!studio/phone_media/*.ps1
 !studio/phone_media/README.md
 !PHONE-MEDIA-STATUS.md
 !android/

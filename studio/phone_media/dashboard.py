@@ -36,6 +36,13 @@ def make_router(content_root):
         quality: str = Field(min_length=1, max_length=100)
         viewed: bool
 
+    class Tags(Analyse):
+        tags: str = Field(max_length=2000)
+
+    class Feedback(Analyse):
+        profile: str = Field(max_length=20)
+        decision: str = Field(max_length=20)
+
     @router.get('/phone-media', response_class=HTMLResponse)
     def index(q: str = '', months: int = 5):
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
@@ -46,6 +53,8 @@ def make_router(content_root):
             folder = html.escape(item['folder'])
             description = html.escape(item['description'] or '')
             frames = catalogue.frames(item['device'], item['volume'], item['media_id'])
+            descriptions = catalogue.frame_descriptions(item['device'], item['volume'],
+                                                         item['media_id'], item['revision'])
             preview = ''
             if frames:
                 query = urlencode({'device': item['device'], 'volume': item['volume'],
@@ -66,11 +75,24 @@ def make_router(content_root):
                               for decision, label in [('keep', 'Keep'), ('protect', 'Protect'),
                                                       ('unwanted', 'Mark unwanted'), ('later', 'Review later')])
             if frames:
-                buttons += '<button type="button" data-analyse="1">Describe preview locally</button> '
+                buttons += '<button type="button" data-analyse="1">Describe sampled frames locally</button> '
             buttons += '<button type="button" data-evidence="1">Record backup check</button> '
+            buttons += ('<button type="button" data-tags="1">Edit tags</button> '
+                        '<button type="button" data-feedback="personal">Personal candidate</button> '
+                        '<button type="button" data-feedback="business">Business candidate</button> '
+                        '<button type="button" data-skip="personal">Skip for personal</button> '
+                        '<button type="button" data-skip="business">Skip for business</button> ')
+            observed = ''.join(f"<li>{entry['sample_time']:.1f}s · {html.escape(entry['description'])}</li>"
+                               for entry in descriptions)
             cards.append(f'<li {attributes}><strong>{name}</strong> · {folder}{preview}<br>{description}'
-                         f'<br>Status {html.escape(item["review"] or "pending")} '
-                         f'{"· protected" if item["protected"] else ""}<br>{buttons}<span class="message"></span></li>')
+                         f'<br>Tags {html.escape(item["tags"] or "none")}<br>Status {html.escape(item["review"] or "pending")} '
+                         f'{"· protected" if item["protected"] else ""}<br>{buttons}<span class="message"></span>'
+                         + (f'<details><summary>Local frame descriptions</summary><ul>{observed}</ul></details>' if observed else '') +
+                         f'<details><summary>Original transfer identity</summary>'
+                         f'<p>Device <code>{html.escape(str(item["device"]))}</code><br>'
+                         f'Volume <code>{html.escape(str(item["volume"]))}</code><br>'
+                         f'Media ID <code>{html.escape(str(item["media_id"]))}</code><br>'
+                         f'Revision <code>{html.escape(str(item["revision"]))}</code></p></details></li>')
         if months not in (4, 5):
             raise HTTPException(400, 'Choose four or five months')
         report = catalogue.archive_report(months=months)
@@ -136,22 +158,55 @@ def make_router(content_root):
                       body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,
                         revision:d.revision,account,verified_on,quality,viewed:true})});
                     message.textContent=response.ok ? ' Backup check recorded.' : ' Could not record the check.';
+                }));
+                document.querySelectorAll('button[data-tags]').forEach(b => b.addEventListener('click', async () => {
+                    const row=b.closest('li'), d=row.dataset, tags=prompt('Enter comma-separated tags');
+                    if (tags === null) return;
+                    const response=await fetch('/phone-media/tags', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision,tags})});
+                    row.querySelector('.message').textContent=response.ok ? ' Tags saved. Reload to view.' : ' Could not save tags.';
+                }));
+                document.querySelectorAll('button[data-feedback]').forEach(b => b.addEventListener('click', async () => {
+                    const row=b.closest('li'), d=row.dataset;
+                    const response=await fetch('/phone-media/feedback', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision,
+                        profile:b.dataset.feedback,decision:'candidate'})});
+                    row.querySelector('.message').textContent=response.ok ? ' Candidate recorded.' : ' Could not record candidate.';
+                }));
+                document.querySelectorAll('button[data-skip]').forEach(b => b.addEventListener('click', async () => {
+                    const row=b.closest('li'), d=row.dataset;
+                    const response=await fetch('/phone-media/feedback', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision,
+                        profile:b.dataset.skip,decision:'skip'})});
+                    row.querySelector('.message').textContent=response.ok ? ' Preference recorded.' : ' Could not record preference.';
                 }));</script>""")
 
     @router.get('/phone-media/candidates', response_class=HTMLResponse)
-    def candidates():
+    def candidates(profile: str = 'personal'):
         from .analysis import technical_candidates
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        if profile not in ('personal', 'business'):
+            raise HTTPException(400, 'Choose personal or business')
         items = technical_candidates(catalogue.search(limit=100), catalogue)
         rows = ''.join(f"<li>{html.escape(item['name'])} · {item['technical_score']}/100 · "
                        f"{html.escape(item['coverage'])} · sample {item['sample_time']:.1f}s"
                        f"<br>{html.escape(item['reason'])}</li>" for item in items)
+        preferences = catalogue.tag_preferences(profile)
+        tag_rows = ''.join(f"<li>{html.escape(tag)} · {weight:+d}</li>" for tag, weight in preferences.items())
         return ("<!doctype html><meta name='viewport' content='width=device-width, initial-scale=1'>"
                 "<title>Technical suggestions</title><h1>Technical suggestions</h1>"
                 "<p>Based on exposure and edge detail in up to three preview frames. "
                 "These scores do not measure creative or personal value.</p><ol>" +
                 (rows or '<li>No cached previews available.</li>') +
-                "</ol><p><a href='/phone-media'>Back to Phone Media</a></p>")
+                "</ol><h2>Feedback patterns</h2><p>Tags with at least two decisions are shown for "
+                f"{html.escape(profile)}. They do not change ranking or trigger transfers.</p><ul>" +
+                (tag_rows or '<li>Not enough tagged feedback yet.</li>') +
+                "</ul><p><a href='/phone-media/candidates?profile=personal'>Personal</a> · "
+                "<a href='/phone-media/candidates?profile=business'>Business</a> · "
+                "<a href='/phone-media'>Back to Phone Media</a></p>")
 
     @router.post('/phone-media/review')
     def review(body: Review, request: Request):
@@ -186,14 +241,29 @@ def make_router(content_root):
                 or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
             raise HTTPException(403, 'Invalid request')
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        try:
+            catalogue.asset_revision(body.device, body.volume, body.media_id, body.revision)
+        except ValueError:
+            raise HTTPException(409, 'Asset changed or unavailable') from None
         frames = catalogue.frames(body.device, body.volume, body.media_id)
         if not frames:
             raise HTTPException(404, 'Preview unavailable')
         from .analysis import describe_preview
         try:
-            result = describe_preview(frames[0]['path'], root / '.Temporary' / 'Previews')
+            indices = sorted({0, len(frames) // 2, len(frames) - 1})
+            cached = {entry['sample_time']: entry['description']
+                      for entry in catalogue.frame_descriptions(body.device, body.volume,
+                                                                 body.media_id, body.revision)
+                      if entry['model'] == 'qwen3-vl:4b-instruct'}
+            for index in indices:
+                frame = frames[index]
+                if frame['sample_time'] not in cached:
+                    result = describe_preview(frame['path'], root / '.Temporary' / 'Previews')
+                    cached[frame['sample_time']] = result['description']
+                    catalogue.save_frame_description(body.device, body.volume, body.media_id, body.revision,
+                                                     frame['sample_time'], result['description'], 'qwen3-vl:4b-instruct')
             catalogue.set_description(body.device, body.volume, body.media_id, body.revision,
-                                      result['description'])
+                                      cached[frames[indices[0]]['sample_time']])
         except (OSError, ValueError, RuntimeError):
             raise HTTPException(503, 'Local description unavailable') from None
         return {'saved': True}
@@ -210,6 +280,30 @@ def make_router(content_root):
                  'quality': body.quality, 'viewed': body.viewed})
         except ValueError:
             raise HTTPException(400, 'Invalid evidence or changed asset') from None
+        return {'saved': True}
+
+    @router.post('/phone-media/tags')
+    def tags(body: Tags, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        try:
+            Catalogue(root / 'Metadata' / 'catalogue.sqlite').set_tags(
+                body.device, body.volume, body.media_id, body.revision, body.tags)
+        except ValueError:
+            raise HTTPException(409, 'Asset changed or unavailable') from None
+        return {'saved': True}
+
+    @router.post('/phone-media/feedback')
+    def feedback(body: Feedback, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        try:
+            Catalogue(root / 'Metadata' / 'catalogue.sqlite').save_feedback(
+                body.device, body.volume, body.media_id, body.revision, body.profile, body.decision)
+        except ValueError:
+            raise HTTPException(409, 'Asset changed or unavailable') from None
         return {'saved': True}
 
     @router.get('/phone-media/frame')

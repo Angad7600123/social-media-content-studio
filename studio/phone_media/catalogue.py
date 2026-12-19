@@ -44,6 +44,29 @@ class Catalogue:
                     sampling_limited INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(device,volume,media_id)
                 );
+                CREATE TABLE IF NOT EXISTS original_transfers (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, sha256 TEXT NOT NULL, staged_path TEXT NOT NULL,
+                    transferred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY(device,volume,media_id,revision)
+                );
+                CREATE TABLE IF NOT EXISTS studio_links (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, sha256 TEXT NOT NULL, studio_media_id TEXT NOT NULL,
+                    PRIMARY KEY(device,volume,media_id,revision)
+                );
+                CREATE TABLE IF NOT EXISTS frame_descriptions (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, sample_time REAL NOT NULL,
+                    description TEXT NOT NULL, model TEXT NOT NULL,
+                    PRIMARY KEY(device,volume,media_id,revision,sample_time,model)
+                );
+                CREATE TABLE IF NOT EXISTS candidate_feedback (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, profile TEXT NOT NULL, decision TEXT NOT NULL,
+                    tags TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY(device,volume,media_id,revision,profile)
+                );
             """)
 
     @contextmanager
@@ -129,6 +152,89 @@ class Catalogue:
                 AND f.revision=a.revision WHERE a.available=1 AND f.device=? AND f.volume=?
                 AND f.media_id=? ORDER BY f.sample_time''', (device, volume, str(media_id)))]
 
+    def asset_revision(self, device, volume, media_id, revision):
+        with self.connect() as db:
+            row = db.execute('''SELECT a.*,d.mime FROM assets a JOIN asset_details d
+                ON a.device=d.device AND a.volume=d.volume AND a.media_id=d.media_id
+                AND a.revision=d.revision WHERE a.device=? AND a.volume=? AND a.media_id=?
+                AND a.revision=? AND a.available=1''', (device, volume, media_id, revision)).fetchone()
+            if row is None:
+                raise ValueError('Asset changed or unavailable')
+            return dict(row)
+
+    def record_transfer(self, device, volume, media_id, revision, sha256, staged_path):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            exists = db.execute('''SELECT 1 FROM assets WHERE device=? AND volume=?
+                AND media_id=? AND revision=? AND available=1''',
+                (device, volume, media_id, revision)).fetchone()
+            if not exists:
+                raise ValueError('Asset changed or unavailable')
+            from .transfer import digest_file
+            staged = Path(staged_path)
+            if staged.is_symlink() or not staged.is_file() or digest_file(staged) != sha256:
+                raise ValueError('Verified staging file is unavailable or changed')
+            db.execute('''INSERT INTO original_transfers(device,volume,media_id,revision,sha256,staged_path)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(device,volume,media_id,revision) DO UPDATE SET
+                sha256=excluded.sha256,staged_path=excluded.staged_path,transferred_at=CURRENT_TIMESTAMP''',
+                (device, volume, media_id, revision, sha256, str(staged_path)))
+
+    def get_transfer(self, device, volume, media_id, revision):
+        self.asset_revision(device, volume, media_id, revision)
+        with self.connect() as db:
+            row = db.execute('''SELECT t.*,l.studio_media_id FROM original_transfers t LEFT JOIN studio_links l
+                ON t.device=l.device AND t.volume=l.volume AND t.media_id=l.media_id AND t.revision=l.revision
+                WHERE t.device=? AND t.volume=? AND t.media_id=? AND t.revision=?''',
+                (device, volume, media_id, revision)).fetchone()
+            if row is None:
+                raise ValueError('No verified original transfer')
+            return dict(row)
+
+    def link_studio(self, device, volume, media_id, revision, sha256, studio_media_id):
+        self.asset_revision(device, volume, media_id, revision)
+        with self.connect() as db:
+            current = db.execute('''SELECT sha256 FROM original_transfers WHERE device=? AND volume=?
+                AND media_id=? AND revision=?''', (device, volume, media_id, revision)).fetchone()
+            if not current or current['sha256'] != sha256:
+                raise ValueError('Transfer changed')
+            db.execute('''INSERT INTO studio_links VALUES (?,?,?,?,?,?)
+                ON CONFLICT(device,volume,media_id,revision) DO UPDATE SET
+                sha256=excluded.sha256,studio_media_id=excluded.studio_media_id''',
+                (device, volume, media_id, revision, sha256, studio_media_id))
+
+    def staging_is_linked(self, staged_path):
+        with self.connect() as db:
+            row = db.execute('''SELECT COUNT(*) AS total,
+                SUM(CASE WHEN l.studio_media_id IS NULL THEN 1 ELSE 0 END) AS pending
+                FROM original_transfers t LEFT JOIN studio_links l
+                ON t.device=l.device AND t.volume=l.volume AND t.media_id=l.media_id AND t.revision=l.revision
+                WHERE t.staged_path=?''', (str(staged_path),)).fetchone()
+            return row['total'] > 0 and row['pending'] == 0
+
+    def cleanup_linked_staging(self, staged_path, staging_root, verify_managed):
+        path = Path(staged_path)
+        root = Path(staging_root)
+        if path.is_symlink() or root.is_symlink():
+            raise ValueError('Staging links are not permitted')
+        path = path.resolve(strict=True)
+        root = root.resolve(strict=True)
+        if not path.is_relative_to(root) or not path.is_file():
+            raise ValueError('Not a staged original')
+        from .transfer import digest_file
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            rows = db.execute('''SELECT t.sha256,l.studio_media_id FROM original_transfers t
+                LEFT JOIN studio_links l ON t.device=l.device AND t.volume=l.volume
+                AND t.media_id=l.media_id AND t.revision=l.revision
+                WHERE t.staged_path=?''', (str(path),)).fetchall()
+            if not rows or any(not row['studio_media_id'] for row in rows):
+                raise ValueError('A selected item still needs this staging copy')
+            checksum = digest_file(path)
+            for row in rows:
+                if checksum != row['sha256'] or verify_managed(row['studio_media_id']) != checksum:
+                    raise ValueError('A staged or managed copy did not verify')
+            path.unlink()
+
     def set_protected(self, device, volume, media_id, protected):
         with self.connect() as db:
             cur = db.execute('UPDATE assets SET protected=? WHERE device=? AND volume=? AND media_id=?',
@@ -162,6 +268,58 @@ class Catalogue:
                 (description[:10000], device, volume, str(media_id), str(revision)))
             if not cur.rowcount:
                 raise ValueError('Asset changed or unavailable')
+
+    def frame_descriptions(self, device, volume, media_id, revision):
+        with self.connect() as db:
+            rows = db.execute('''SELECT sample_time,description,model FROM frame_descriptions
+                WHERE device=? AND volume=? AND media_id=? AND revision=? ORDER BY sample_time''',
+                (device, volume, media_id, revision))
+            return [dict(row) for row in rows]
+
+    def save_frame_description(self, device, volume, media_id, revision, sample_time, description, model):
+        with self.connect() as db:
+            exists = db.execute('''SELECT 1 FROM assets WHERE device=? AND volume=? AND media_id=?
+                AND revision=? AND available=1''', (device, volume, media_id, revision)).fetchone()
+            if not exists:
+                raise ValueError('Asset changed or unavailable')
+            db.execute('''INSERT OR REPLACE INTO frame_descriptions
+                (device,volume,media_id,revision,sample_time,description,model) VALUES(?,?,?,?,?,?,?)''',
+                (device, volume, media_id, revision, sample_time, description[:4000], model))
+
+    def set_tags(self, device, volume, media_id, revision, tags):
+        normalized = ', '.join(dict.fromkeys(t.strip().lower()[:80] for t in tags.split(',') if t.strip()))
+        with self.connect() as db:
+            cur = db.execute('''UPDATE notes SET tags=? WHERE device=? AND volume=? AND media_id=?
+                AND revision=? AND EXISTS (SELECT 1 FROM assets a WHERE a.device=notes.device AND
+                a.volume=notes.volume AND a.media_id=notes.media_id AND a.revision=notes.revision AND a.available=1)''',
+                (normalized[:2000], device, volume, media_id, revision))
+            if not cur.rowcount:
+                raise ValueError('Asset changed or unavailable')
+
+    def save_feedback(self, device, volume, media_id, revision, profile, decision):
+        if profile not in ('personal', 'business') or decision not in ('candidate', 'skip'):
+            raise ValueError('Invalid feedback')
+        with self.connect() as db:
+            row = db.execute('''SELECT n.tags FROM notes n JOIN assets a ON a.device=n.device
+                AND a.volume=n.volume AND a.media_id=n.media_id AND a.revision=n.revision
+                WHERE n.device=? AND n.volume=? AND n.media_id=? AND n.revision=? AND a.available=1''',
+                (device, volume, media_id, revision)).fetchone()
+            if row is None:
+                raise ValueError('Asset changed or unavailable')
+            db.execute('INSERT OR REPLACE INTO candidate_feedback VALUES(?,?,?,?,?,?,?)',
+                       (device, volume, media_id, revision, profile, decision, row['tags']))
+
+    def tag_preferences(self, profile):
+        if profile not in ('personal', 'business'):
+            raise ValueError('Invalid profile')
+        with self.connect() as db:
+            rows = db.execute('SELECT tags,decision FROM candidate_feedback WHERE profile=?', (profile,)).fetchall()
+        counts = {}
+        for row in rows:
+            for tag in set(t.strip() for t in row['tags'].split(',') if t.strip()):
+                positive, total = counts.get(tag, (0, 0))
+                counts[tag] = (positive + (1 if row['decision'] == 'candidate' else -1), total + 1)
+        return {tag: round(10 * positive / total) for tag, (positive, total) in counts.items() if total >= 2}
 
     def revoke_device(self, device):
         with self.connect() as db:

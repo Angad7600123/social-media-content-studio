@@ -3,7 +3,10 @@ from pathlib import Path
 import base64
 import http.client
 import json
+import threading
 import cv2
+
+_inference_lock = threading.Lock()
 
 
 def analyse_preview(path):
@@ -88,6 +91,8 @@ def describe_preview(path, cache_root):
         'images': [base64.b64encode(source.read_bytes()).decode('ascii')],
         'options': {'num_ctx': 2048, 'num_predict': 100}
     }).encode()
+    if not _inference_lock.acquire(blocking=False):
+        raise RuntimeError('Another local description is running')
     connection = http.client.HTTPConnection('127.0.0.1', 11434, timeout=180)
     try:
         connection.request('POST', '/api/generate', body, {'Content-Type': 'application/json'})
@@ -100,3 +105,4 @@ def describe_preview(path, cache_root):
                 'scope': 'Single sampled image. Other moments are not inspected.'}
     finally:
         connection.close()
+        _inference_lock.release()
