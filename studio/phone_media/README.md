@@ -39,7 +39,7 @@ After a verified original transfer, `.\.venv313\Scripts\python.exe -m studio.pho
 
 Set `$env:STUDIO_PHONE_MEDIA_PRIVATE='1'` in the command window and use `python -m studio.project_entry` from the project virtual environment for `create`, `edit`, `status`, `revise` and `approve`. The existing n8n project-edit webhook forwards opaque project and media IDs plus edit timing to the isolated worker. Private edit notes are rejected on this path. Follow the project's exact-preview approval rule before export. The private studio and forwarding path must be running for this to work.
 
-The Phone Media page can start the private editor, create a Personal or Business project from your brief, and arrange explicitly selected video ranges in a timeline. Enter an earlier job ID to create a revision. It shows links for job status and preview. A synthetic multi-range preview and revision were verified. The page does not export or publish.
+The Phone Media page can start the private editor, create a Personal or Business project from your brief, and arrange explicitly selected video ranges in a timeline. Enter an earlier job ID to create a revision. It shows links for job status and preview. After reviewing the exact preview, its fingerprint can be explicitly approved for export and the resulting file can be checked against that fingerprint. A synthetic multi-range preview and revision were verified. The new dashboard approval flow has not been tested with an actual export. The page does not publish.
 
 `python -m studio.phone_media.private_entry transcribe <device> <volume> <media-id> <revision>` runs the existing local Whisper transcription on a prepared video and makes the transcript searchable in the catalogue. It has not been verified on actual phone footage.
 

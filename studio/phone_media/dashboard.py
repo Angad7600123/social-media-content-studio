@@ -84,6 +84,10 @@ def make_router(content_root):
         transition: str = 'cut'
         revise_job_id: str | None = Field(default=None, max_length=36)
 
+    class PreviewApproval(BaseModel):
+        job_id: str = Field(min_length=36, max_length=36)
+        preview_sha256: str = Field(min_length=64, max_length=64)
+
     class PrivateProject(BaseModel):
         title: str = Field(min_length=1, max_length=200)
         profile: str = Field(max_length=20)
@@ -270,6 +274,13 @@ def make_router(content_root):
                 "<select id='timeline-transition'><option value='cut'>Cut</option><option value='fade'>Fade to black</option></select>"
                 "<ol id='timeline-items'></ol><button type='button' id='timeline-submit'>Create preview</button>"
                 "<span id='timeline-message'></span></details>"
+                "<details><summary>Approve an exact preview</summary>"
+                "<p>Open and review the preview first. Copy the current fingerprint from its job status.</p>"
+                "<input id='approve-job' placeholder='Preview job ID'>"
+                "<input id='approve-hash' placeholder='Preview SHA-256 fingerprint' size='64'>"
+                "<button type='button' id='approve-preview'>Approve this preview for export</button>"
+                "<button type='button' id='verify-export'>Verify finished export</button>"
+                "<span id='approve-message'></span></details>"
                 "<p>Import a preview bundle saved in the content folder.</p>"
                 "<input id='bundle-path' placeholder='Full path to preview ZIP' size='45'>"
                 "<button id='import-bundle' type='button'>Import previews</button><span id='import-message'></span>"
@@ -501,6 +512,30 @@ def make_router(content_root):
                     const preview=document.createElement('a');
                     preview.href='http://127.0.0.1:8767/jobs/'+encodeURIComponent(result.id)+'/preview';
                     preview.textContent=' Open preview when ready'; message.appendChild(preview);
+                });
+                document.getElementById('approve-preview').addEventListener('click', async () => {
+                    const job_id=document.getElementById('approve-job').value.trim();
+                    const preview_sha256=document.getElementById('approve-hash').value.trim();
+                    const message=document.getElementById('approve-message');
+                    if (!job_id || !/^[a-f0-9]{64}$/.test(preview_sha256)) {
+                        message.textContent=' Enter the job ID and current preview fingerprint.'; return;
+                    }
+                    if (!confirm('Have you reviewed this exact preview and do you approve exporting it?')) return;
+                    const response=await fetch('/phone-media/editor/approve', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({job_id,preview_sha256})});
+                    message.textContent=response.ok ? ' Export started. Check the job status.' : ' Approval was not accepted. Review the current preview and fingerprint.';
+                });
+                document.getElementById('verify-export').addEventListener('click', async () => {
+                    const job_id=document.getElementById('approve-job').value.trim();
+                    const preview_sha256=document.getElementById('approve-hash').value.trim();
+                    const message=document.getElementById('approve-message');
+                    const response=await fetch('/phone-media/editor/verify-export', {method:'POST',
+                      headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                      body:JSON.stringify({job_id,preview_sha256})});
+                    if (!response.ok) {message.textContent=' Export is not ready or does not match.';return;}
+                    const result=await response.json();
+                    message.textContent=' Verified local file: '+result.path;
                 });
                 document.querySelectorAll('button[data-edit]').forEach(b => b.addEventListener('click', async () => {
                     const row=b.closest('li'), panel=b.closest('details'), d=row.dataset;
@@ -1148,6 +1183,52 @@ def make_router(content_root):
             return {'id': json.loads(result.stdout)['id']}
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired):
             raise HTTPException(409, 'Private timeline could not be started') from None
+
+    @router.post('/phone-media/editor/approve')
+    def approve_preview(body: PreviewApproval, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        try:
+            if str(uuid.UUID(body.job_id)) != body.job_id or not __import__('re').fullmatch(r'[a-f0-9]{64}', body.preview_sha256):
+                raise ValueError('Invalid preview fingerprint')
+            if not editor_ready():
+                raise ValueError('Private editor unavailable')
+            env = os.environ.copy()
+            env['STUDIO_PHONE_MEDIA_PRIVATE'] = '1'
+            result = subprocess.run([sys.executable, '-B', '-m', 'studio.project_entry', 'approve',
+                body.job_id, '--preview-sha256', body.preview_sha256], env=env,
+                cwd=str(Path(__file__).resolve().parents[2]), capture_output=True, text=True,
+                encoding='utf-8', errors='replace', timeout=150,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            if result.returncode:
+                raise ValueError('Approval rejected')
+            return {'id': json.loads(result.stdout)['id']}
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+            raise HTTPException(409, 'Preview approval was not accepted') from None
+
+    @router.post('/phone-media/editor/verify-export')
+    def verify_export(body: PreviewApproval, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        try:
+            if str(uuid.UUID(body.job_id)) != body.job_id or not __import__('re').fullmatch(r'[a-f0-9]{64}', body.preview_sha256):
+                raise ValueError('Invalid fingerprint')
+            from studio.project_entry import request as studio_request
+            from .transfer import digest_file
+            job = studio_request('GET', 'http://127.0.0.1:8767/jobs/' + body.job_id)
+            if job['state'] != 'completed' or not job['output']:
+                raise ValueError('Export is not ready')
+            path = Path(job['output']).resolve(strict=True)
+            project_folder = (root / 'projects' / body.job_id).resolve()
+            if not project_folder.is_relative_to(root.resolve()) or path != project_folder / 'final.mp4':
+                raise ValueError('Unexpected export path')
+            if digest_file(path) != body.preview_sha256:
+                raise ValueError('Fingerprint mismatch')
+            return {'path': str(path), 'sha256': body.preview_sha256}
+        except (OSError, ValueError, KeyError, RuntimeError):
+            raise HTTPException(409, 'Export is unavailable or does not match') from None
 
     @router.get('/phone-media/frame')
     def frame(device: str, volume: str, media_id: str, sample_time: float):

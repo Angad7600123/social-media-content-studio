@@ -59,6 +59,9 @@ def run():
         payload = {'device': 'test', 'volume': 'local', 'media_id': 'camera',
                    'revision': '1', 'decision': 'later'}
         assert client.post('/phone-media/review', json=payload).status_code == 403
+        assert client.post('/phone-media/editor/approve', json={
+            'job_id': '00000000-0000-0000-0000-000000000000',
+            'preview_sha256': '0' * 64}).status_code == 403
         assert client.post('/phone-media/review', json=payload, headers={
             'Origin': 'http://127.0.0.1:8765', 'X-Phone-Token': token}).status_code == 200
         try:
