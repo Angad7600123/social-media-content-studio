@@ -215,6 +215,26 @@ class CreativePlan(BaseModel):
     clips: list[Clip] = Field(min_length=1, max_length=30)
 
 
+class FirstDraftInput(BaseModel):
+    brief: str = Field(min_length=1, max_length=2000)
+
+
+class FirstDraftOutput(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    narration: str = Field(max_length=2000)
+    expected_visual: str = Field(min_length=1, max_length=2000)
+
+
+@app.post('/creative-draft')
+def first_creative_draft(body: FirstDraftInput):
+    messages = [{'role': 'user', 'content': 'Draft a concise creative title, optional narration and one expected visual. '
+                 'Keep the response faithful to the supplied brief. Brief: ' + body.brief}]
+    try:
+        return FirstDraftOutput.model_validate_json(codex_plan(messages, [], FirstDraftOutput.model_json_schema(), 'creative draft'))
+    except ValueError as exc:
+        raise HTTPException(502, 'Codex returned an invalid creative draft') from exc
+
+
 class PlanRevision(BaseModel):
     request_id: str = Field(min_length=1, max_length=128)
     notes: str = Field(min_length=1, max_length=500)
