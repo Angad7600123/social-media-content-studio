@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import re
+import sqlite3
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -34,6 +35,15 @@ def run():
         env = os.environ.copy()
         env['PHONE_MEDIA_CONTENT_ROOT'] = str(root)
         env['STUDIO_PHONE_MEDIA_PRIVATE'] = '1'
+        database = phone / 'Metadata' / 'PrivateStudio' / 'studio.sqlite'
+        database.parent.mkdir(parents=True)
+        db = sqlite3.connect(database)
+        db.execute('''CREATE TABLE jobs (id TEXT PRIMARY KEY,request_id TEXT UNIQUE NOT NULL,
+            state TEXT NOT NULL,request TEXT NOT NULL,output TEXT,error TEXT)''')
+        db.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?)', ('fixture-blocked', 'blocked',
+            'planning', json.dumps({'media_ids': ['fixture'], 'controller': 'codex'}), None, None))
+        db.commit()
+        db.close()
         process = subprocess.Popen([sys.executable, '-B', '-m', 'uvicorn',
             'studio.phone_media.private_worker:app', '--host', '127.0.0.1', '--port', '8767'],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -48,6 +58,12 @@ def run():
                     time.sleep(0.2)
             else:
                 raise RuntimeError('Private worker did not become ready')
+            for _ in range(50):
+                blocked = call('GET', 'http://127.0.0.1:8767/jobs/fixture-blocked')
+                if blocked['state'] == 'failed':
+                    break
+                time.sleep(0.1)
+            assert blocked['state'] == 'failed' and 'Only private editing jobs' in blocked['error']
             for path in ('/generation/shots', '/creative-plan'):
                 try:
                     call('POST', 'http://127.0.0.1:8767' + path, {})

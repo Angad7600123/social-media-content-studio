@@ -1502,6 +1502,8 @@ def recover_jobs():
         job_id, state = row["job_id"], row["previous_state"]
         try:
             data = json.loads(row["request"])
+            if os.environ.get('STUDIO_PRIVATE_WORKER') == '1' and state != 'exporting' and 'clips' not in data:
+                raise ValueError('Only private editing jobs can be recovered in the phone worker')
             if state == "exporting":
                 export_approved_preview(job_id)
             elif "files" in data:

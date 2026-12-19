@@ -13,6 +13,7 @@ phone_root = base / 'Phone Media'
 os.environ['STUDIO_CONTENT_ROOT'] = str(phone_root)
 os.environ['STUDIO_ROOT'] = str(phone_root / 'Metadata' / 'PrivateStudio')
 os.environ['OLLAMA_NO_CLOUD'] = '1'
+os.environ['STUDIO_PRIVATE_WORKER'] = '1'
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
