@@ -72,6 +72,15 @@ def run():
                 original_fingerprint = original.stdout.readline().strip().split(': ', 1)[1]
                 original_code = original.stdout.readline().strip().split(': ', 1)[1]
                 original_port = int(re.search(r':(\d+)$', url).group(1))
+                interrupted = http.client.HTTPSConnection('127.0.0.1', original_port, context=context, timeout=10)
+                interrupted.putrequest('POST', '/original')
+                for header, value in {'Content-Length': str(len(data)), 'X-Phone-Code': original_code,
+                    'X-Device': 'fixture', 'X-Volume': 'test', 'X-Media-Id': 'asset',
+                    'X-Revision': '1', 'X-Original-SHA256': hashlib.sha256(data).hexdigest()}.items():
+                    interrupted.putheader(header, value)
+                interrupted.endheaders()
+                interrupted.send(data[:3])
+                interrupted.close()
                 wrong = http.client.HTTPSConnection('127.0.0.1', original_port, context=context, timeout=10)
                 wrong.request('POST', '/original', body=data, headers={
                     'X-Phone-Code': original_code, 'X-Device': 'fixture', 'X-Volume': 'test',
