@@ -2,13 +2,17 @@
 
 Updated 19 December 2026. The original plan is in `n8n Social Media Automation Plan.md`; newer user decisions supersede its initial assumptions.
 
+## Shared project update
+
+The current plan uses a single editing pipeline for personal, business and entertainment profiles. The worker now provides persistent creative project records, version-checked updates, and a project edit endpoint backed by the existing renderer. The project record lists linked jobs and their states. A local run with the imported lightning clip reached preview and confirmed repeated edit requests reuse the same job. Revisions are linked to the original project; this linkage still needs a live project run. The shared voiceover form export remains to be published in n8n. Automatic project orchestration, editable effects and complete real pilots remain open.
+
 ## Latest real-video test
 
 Google Flow generated a five-second vertical Omni 1.2 Flash clip of a person walking while lightning strikes in the distance. The user approved up to 15 Flow credits for the test. An earlier, different prompt was blocked and Google reported a refund. The completed clip has a visible Google watermark. It was downloaded and imported manually; Flow is not connected to n8n for automatic generation.
 
 The imported clip was submitted through the existing n8n mixed-source assembly form and produced job `68072fb9-1584-470d-b477-2376ef0a9e83` in `needs_review`. Its local preview is `C:\Users\singh\Documents\n8n\studio-data\projects\68072fb9-1584-470d-b477-2376ef0a9e83\preview.mp4`. This establishes one real imported clip through assembly to preview, not automated Google generation, multiple-source assembly, an approved export, or the complete entertainment pipeline.
 
-Google AI Studio onboarding on the selected Pro account requested acceptance of terms and an eligibility declaration before creating a free API key. API access and billing for video generation remain unverified; the Flow subscription and credits do not establish API billing. No Google API generation or API spend has been authorized.
+Google AI Studio created a free-tier API key on the selected account. The user deferred focus on video-generation billing. The Flow subscription and credits do not establish API billing. No Google API generation or API spend has been authorized.
 
 Control is through the Codex app in this project. n8n coordinates production. The standalone n8n chat was unpublished and archived. The user directs and approves creative choices; paid Higgsfield generation requires approval of the specific quote. Publishing is deferred. Cloud use for creative context is allowed. Lumen is not an implementation target.
 

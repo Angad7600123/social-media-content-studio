@@ -1331,6 +1331,8 @@ def revise(job_id: str, body: EditRequest, tasks: BackgroundTasks, clear_voiceov
         if previous and previous["previous_job_id"] != job_id:
             raise HTTPException(409, "Request ID already belongs to another revision")
         db.execute("INSERT OR IGNORE INTO revisions VALUES (?,?)", (result["id"], job_id))
+        db.execute("INSERT OR IGNORE INTO creative_project_jobs(project_id,job_id) "
+                   "SELECT project_id,? FROM creative_project_jobs WHERE job_id=?", (result["id"], job_id))
     return {**result, "previous_job_id": job_id}
 
 
@@ -1381,6 +1383,9 @@ app.include_router(make_publishing_router(connect, lock, get_job))
 
 from studio.generation import make_router as make_generation_router
 app.include_router(make_generation_router(connect, lock, lambda filename: ingest(Ingest(filename=filename)), analyze, INBOX))
+
+from studio.projects import make_router as make_project_router
+app.include_router(make_project_router(connect, lock, EditRequest, create_job))
 
 from studio.handoff import make_router as make_handoff_router
 app.include_router(make_handoff_router(connect, PROJECTS))

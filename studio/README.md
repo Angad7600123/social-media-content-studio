@@ -1,5 +1,13 @@
 # Local media worker
 
+Creative projects use `POST /projects`, `GET /projects/{id}` and
+`PUT /projects/{id}` to retain the brief, references, decisions, tasks and next
+action. The update needs the current `expected_version`, so a stale conversation
+does not overwrite newer decisions. `POST /projects/{id}/edits` accepts the same
+clip list, transition and optional voiceover as the shared edit endpoint. It
+links the job and its revisions to the project. It requires analysed media and
+does not itself choose clips or request generation. Open `/docs` for the inputs.
+
 This is an early implementation of the media catalogue and offline preview renderer.
 Run `./studio/start.ps1` from PowerShell. The API is on
 `http://127.0.0.1:8765` and its documentation is at `/docs`.
