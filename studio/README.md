@@ -27,7 +27,11 @@ Analyse any reference clips the same way. The job list shows media IDs. Enter so
 `http://127.0.0.1:5678/form/a8b9c3d0-43b9-4bda-86bb-b27038a287d3`.
 Review the saved plan at the local job list, then enter its plan ID at
 `http://127.0.0.1:5678/form/479583f1-7954-44c5-a783-ddde0366d29a`
-to render a preview.
+to render a preview. The shared render-plan workflow accepts an optional
+registered voiceover media ID for personal and business plans. Story assembly
+uses the same mixer. A revision keeps the existing voiceover unless it supplies
+a replacement or uses `clear_voiceover=true`. The export includes the mix and
+the editor ZIP includes the original voiceover as a separate asset.
 To revise a plan, use
 `http://127.0.0.1:5678/form/8588f0e8-a9d2-4ea1-a64a-87b529c8aeb4`.
 To request a model review of sampled frames and captions, use

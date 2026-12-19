@@ -6,13 +6,9 @@ This plan consolidates the [original implementation plan](n8n%20Social%20Media%2
 
 ```mermaid
 flowchart LR
-    A[Codex in the studio project] --> B[Project brief and revision]
-    B --> C{Choose the production path}
-    C --> D[Personal footage edit]
-    C --> E[Business explainer]
-    C --> F[Entertainment episode]
-    D --> G[n8n coordinates production]
-    E --> G
+    A[Codex in the studio project] --> B[One project brief]
+    B -->|Footage and other existing assets| G[Shared editing and finishing in n8n]
+    B -->|Entertainment needs new shots| F[AI shot generation and ingest]
     F --> G
     G --> H[Preview and review]
     H -->|Request changes| B
@@ -21,7 +17,7 @@ flowchart LR
 
 You lead as manager, director, and writer. In a Codex conversation for a creative project, the co-director can offer ideas when you have none, ask focused questions, challenge a weak beat or edit, suggest alternatives, and revise the proposal with you. An approved brief moves into n8n. The same project retains its brief, selected media, decisions, tasks, versions, and next action so work can resume across conversations. A main conversation and optional writer, editor, researcher, or visual specialist conversations can share that saved project context as the workflow matures.
 
-The studio should expose a short production path with three choices and one place to see status and previews. The existing n8n workflows provide the underlying steps. Reuse them first, then group or archive superseded entry points once real jobs use the consolidated paths. The Codex app is the creative interface and the standalone n8n chat is archived.
+Use one production entry point from Codex. Personal, business, and entertainment are project profiles. Personal and business start with footage and other existing assets. Business can attach a source dossier and use source review and graphics as optional preparation and review tasks. Entertainment can attach a storyboard, maintain series continuity, and generate missing shots upstream. Approved generated shots join the same media catalogue as footage and graphics. Every profile uses the same cut, voiceover, captions, audio mix, transitions, visual effects, preview, revision, approval, and export capabilities. Group or archive superseded n8n entry points after validating their replacement. Codex is the creative interface and the standalone n8n chat is archived.
 
 ## Starting point
 
@@ -38,12 +34,13 @@ The studio should expose a short production path with three choices and one plac
 ### 1. Make one production path visible from Codex
 
 - Add a saved project record for each creative work item. Keep the account, brief, references, decisions, active revision, tasks, media IDs, job IDs, and current review state together. Separate your preferences from project decisions so each creative can take a different direction.
-- Map the three production paths to existing n8n steps and make the project show the next action, blocking input, preview, or error. Reuse the dashboard for status and review. Keep branch-specific forms available during the transition and simplify visible workflow names and entry points after the new paths are in use.
+- Map one production entry point to one shared edit job. Use profile and asset provenance to determine which preparation tasks apply. Generate shots only when the project explicitly requests them. Show the current action, blocking input, preview, or error in the existing dashboard. Keep specialist forms available while existing projects migrate.
 - Document startup and recovery around `localhost:5678`. Keep the n8n database and its encryption configuration together in a local backup. Keep private footage, credentials, and working data outside GitHub. Use the existing password saved in Google Password Manager for this host and port if prompted.
 - Done when a project can be resumed from a fresh Codex conversation using its saved state, and an interrupted local job has a clear recovery path without creating a duplicate.
 
 ### 2. Finish shared review, export, and editor handoff
 
+- Use one edit specification with media IDs, clip ranges, narration or recorded voiceover, captions, transitions, graphics and effects. Keep these available across profiles and store the settings with the revision that uses them. Add an effect once in the shared edit flow so every project can use it.
 - Tie feedback, approval, and export to the exact preview revision shown to you. A changed cut, caption, transition, or mix produces a new version while the earlier preview and decision remain available. Reuse the current renderer and media catalogue.
 - Store the original source references, edit decisions, captions, audio, and review notes with the project. Export the approved vertical MP4 and a portable edit package with the timeline and any elements that need to be applied separately or are baked into the video.
 - Test the handoff by opening a real project in the editor you choose and changing a cut. Keep FFmpeg as the current renderer and document the boundary between rendering, external timeline editing, and scene or motion work. DaVinci Resolve is a candidate for editing, and Blender is a candidate for scene renders. Each needs validation for its role. Lumen remains outside the current implementation scope.
@@ -76,8 +73,8 @@ The studio should expose a short production path with three choices and one plac
 
 ## Next implementation batch
 
-Start with the project record and the three production entry points, plus the shared revision and export links. Build the business chart and diagram path and the entertainment episode assembly in parallel with real personal footage becoming available. This ordering is a proposed implementation decision. A missing input on one pilot should leave the others free to progress.
+Start with the project record, a single production entry point, and the shared edit specification. Bring voiceover into the common render and export path, then extend the same path for transitions, graphics, and effects. Business prepares sourced graphics as assets. Entertainment prepares shots as assets. Each pilot can advance as its inputs become available.
 
-Use the existing checks and one representative real run for each production path. Fix gaps revealed by those runs before adding more test branches. A feature counts as accepted once it works through its normal entry point and produces the expected reviewable output. Record what ran in the phase tracker.
+Use the existing checks and one representative real run per profile. Verify that all three jobs go through the same editing and finishing steps. Exercise profile-specific preparation where relevant and fix gaps found by the pilots. Record what ran in the phase tracker.
 
 You’ll be asked for personal footage and style references when ready, source material and draft claims for the business pilot, an entertainment concept or a choice from proposed concepts, and an editor choice when it is time to verify timeline handoff. Your creative and final approvals happen per project. The shared implementation can start with the inputs already available.

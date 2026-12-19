@@ -120,6 +120,12 @@ class EditRequest(BaseModel):
     clips: list[Clip] = Field(min_length=1, max_length=30)
     transition: Literal["cut", "fade"] = "cut"
     revision_notes: str = Field(default="", max_length=5000)
+    narration_media_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class RenderPlanOptions(BaseModel):
+    narration_media_id: str | None = Field(default=None, min_length=1, max_length=128)
+    transition: Literal["cut", "fade"] = "cut"
 
 
 class StoryAssemblyRequest(BaseModel):
@@ -804,10 +810,12 @@ def revise_creative_plan(plan_id: str, revision: PlanRevision, tasks: Background
 
 
 @app.post("/creative-plan/{plan_id}/render")
-def render_creative_plan(plan_id: str, tasks: BackgroundTasks):
+def render_creative_plan(plan_id: str, tasks: BackgroundTasks, options: RenderPlanOptions | None = None):
     stored = get_creative_plan(plan_id)
     plan = CreativePlan.model_validate(stored["plan"])
-    request = EditRequest(request_id="approved-plan-" + plan_id, clips=plan.clips)
+    options = options or RenderPlanOptions()
+    request = EditRequest(request_id="approved-plan-" + plan_id, clips=plan.clips,
+                          narration_media_id=options.narration_media_id, transition=options.transition)
     return create_job(request, tasks)
 
 
@@ -936,6 +944,34 @@ def transcribe(media_id: str):
     return {"id": media_id, "language": language.language, "segments": result}
 
 
+def validate_voiceover(db, media_id, clips):
+    if not media_id:
+        return
+    narration = db.execute("SELECT stored_path FROM media WHERE id=?", (media_id,)).fetchone()
+    if not narration:
+        raise HTTPException(422, "Register the voiceover file before rendering")
+    try:
+        import av
+        with av.open(narration["stored_path"]) as container:
+            if not container.streams.audio or not container.duration:
+                raise ValueError("Audio or duration missing")
+            duration = container.duration / av.time_base
+    except Exception as exc:
+        raise HTTPException(422, "Voiceover must contain readable audio with a known duration") from exc
+    if duration > sum(c.end - c.start for c in clips) + 0.05:
+        raise HTTPException(422, "The voiceover is longer than the edit")
+
+
+def job_voiceover(db, job_id):
+    job = db.execute("SELECT request FROM jobs WHERE id=?", (job_id,)).fetchone()
+    request = json.loads(job["request"]) if job else {}
+    if "narration_media_id" in request:
+        return request["narration_media_id"]
+    # Older story jobs kept their voiceover only in the story manifest.
+    story = db.execute("SELECT manifest FROM story_assemblies WHERE job_id=?", (job_id,)).fetchone()
+    return json.loads(story["manifest"]).get("narration_media_id") if story else None
+
+
 def render(job_id, clips, transition="cut", final=False):
     folder = PROJECTS / job_id
     folder.mkdir(parents=True, exist_ok=True)
@@ -944,9 +980,11 @@ def render(job_id, clips, transition="cut", final=False):
     try:
         with connect() as db:
             db.execute("UPDATE jobs SET state=? WHERE id=?", ("exporting" if final else "editing", job_id))
+            narration_id = job_voiceover(db, job_id)
         import opentimelineio as otio
         (folder / "edit-plan.json").write_text(
             json.dumps({"version": 1, "transition": transition,
+                        "narration_media_id": narration_id,
                         "clips": [clip.model_dump() for clip in clips]}, indent=2),
             encoding="utf-8")
         timeline = otio.schema.Timeline(name=job_id)
@@ -1031,7 +1069,7 @@ def render(job_id, clips, transition="cut", final=False):
             "".join(f"{i}\n{srt_time(start)} --> {srt_time(end)}\n{text}\n\n"
                     for i, (start, end, text) in enumerate(captions, 1)), encoding="utf-8")
         with connect() as db:
-            story = db.execute("SELECT storyboards.output,story_assemblies.manifest FROM story_assemblies "
+            story = db.execute("SELECT storyboards.output FROM story_assemblies "
                                "JOIN storyboards ON storyboards.id=story_assemblies.storyboard_id "
                                "WHERE story_assemblies.job_id=?", (job_id,)).fetchone()
         if story:
@@ -1054,24 +1092,17 @@ def render(job_id, clips, transition="cut", final=False):
         staged_output = attempt / output.name
         subprocess.run([ffmpeg(), "-y", "-f", "concat", "-safe", "0", "-i", str(manifest),
                         "-c", "copy", str(staged_output)], check=True, capture_output=True, timeout=600)
-        if story:
-            story_manifest = json.loads(story["manifest"])
-            narration_id = story_manifest.get("narration_media_id")
-            if narration_id:
-                with connect() as db:
-                    narration = db.execute("SELECT stored_path FROM media WHERE id=?", (narration_id,)).fetchone()
-                if not narration:
-                    raise ValueError("Registered narration is unavailable")
-                mixed_output = attempt / ("mixed-" + output.name)
-                filters = (f"[0:a:0]apad,atrim=duration={elapsed}[base];"
-                           f"[1:a:0]apad,atrim=duration={elapsed}[voice];"
-                           "[base][voice]amix=inputs=2:normalize=0,alimiter=limit=0.95[mix]")
-                subprocess.run([ffmpeg(), "-y", "-i", str(staged_output), "-i", narration["stored_path"],
-                                "-filter_complex", filters, "-map", "0:v:0", "-map", "[mix]",
-                                "-t", str(elapsed), "-c:v", "copy", "-c:a", "aac", str(mixed_output)],
-                               check=True, capture_output=True, timeout=600)
-                staged_output.unlink()
-                staged_output = mixed_output
+        if narration_id:
+            mixed_output = attempt / ("mixed-" + output.name)
+            filters = (f"[0:a:0]apad,atrim=duration={elapsed}[base];"
+                       f"[1:a:0]apad,atrim=duration={elapsed}[voice];"
+                       "[base][voice]amix=inputs=2:normalize=0,alimiter=limit=0.95[mix]")
+            subprocess.run([ffmpeg(), "-y", "-i", str(staged_output), "-i", str(media_path(narration_id)),
+                            "-filter_complex", filters, "-map", "0:v:0", "-map", "[mix]",
+                            "-t", str(elapsed), "-c:v", "copy", "-c:a", "aac", str(mixed_output)],
+                           check=True, capture_output=True, timeout=600)
+            staged_output.unlink()
+            staged_output = mixed_output
         os.replace(staged_output, output)
         with connect() as db:
             db.execute("UPDATE jobs SET state=?,output=? WHERE id=?",
@@ -1091,7 +1122,7 @@ def render(job_id, clips, transition="cut", final=False):
 
 @app.post("/jobs")
 def create_job(body: EditRequest, tasks: BackgroundTasks):
-    data = body.model_dump_json()
+    data = body.model_dump_json(exclude_none=True)
     with lock, connect() as db:
         previous = db.execute("SELECT id,request FROM jobs WHERE request_id=?", (body.request_id,)).fetchone()
         if previous:
@@ -1105,6 +1136,7 @@ def create_job(body: EditRequest, tasks: BackgroundTasks):
                 raise HTTPException(400, "Analyze every clip before creating an edit")
             if clip.end <= clip.start or clip.end > analysis["duration"] + 0.05:
                 raise HTTPException(400, "Clip range is outside the media duration")
+        validate_voiceover(db, body.narration_media_id, body.clips)
         job_id = str(uuid.uuid4())
         db.execute("INSERT INTO jobs(id,request_id,state,request) VALUES (?,?,?,?)",
                    (job_id, body.request_id, "queued", data))
@@ -1152,21 +1184,9 @@ def assemble_story(body: StoryAssemblyRequest, tasks: BackgroundTasks):
                 source = json.loads(record["content"])
                 if source.get("storyboard_id") != body.storyboard_id or source.get("shot_number") != number:
                     raise HTTPException(422, f"Generation for shot {number} does not match the storyboard")
-        if body.narration_media_id:
-            narration = db.execute("SELECT stored_path FROM media WHERE id=?", (body.narration_media_id,)).fetchone()
-            if not narration:
-                raise HTTPException(422, "Register the narration file before assembling")
-            try:
-                import av
-                with av.open(narration["stored_path"]) as container:
-                    if not container.streams.audio or not container.duration:
-                        raise ValueError("Audio or duration missing")
-                    narration_duration = container.duration / av.time_base
-            except Exception as exc:
-                raise HTTPException(422, "The narration file must contain readable audio with a known duration") from exc
-            if narration_duration > sum(c.end - c.start for c in clips) + 0.05:
-                raise HTTPException(422, "The narration is longer than the assembled video")
-        edit = EditRequest(request_id=internal_id, clips=clips, transition=body.transition)
+        validate_voiceover(db, body.narration_media_id, clips)
+        edit = EditRequest(request_id=internal_id, clips=clips, transition=body.transition,
+                           narration_media_id=body.narration_media_id)
         job_id = str(uuid.uuid4())
         db.execute("INSERT INTO jobs(id,request_id,state,request) VALUES (?,?,?,?)",
                    (job_id, internal_id, "queued", edit.model_dump_json()))
@@ -1291,13 +1311,17 @@ def approve(job_id: str, review: Review, tasks: BackgroundTasks):
 
 
 @app.post("/jobs/{job_id}/revise")
-def revise(job_id: str, body: EditRequest, tasks: BackgroundTasks):
+def revise(job_id: str, body: EditRequest, tasks: BackgroundTasks, clear_voiceover: bool = False):
+    if clear_voiceover and body.narration_media_id:
+        raise HTTPException(422, "Choose either a replacement voiceover or remove the current voiceover")
     with connect() as db:
         row = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
-    if not row:
-        raise HTTPException(404, "Job not found")
-    if row["state"] not in ("needs_review", "completed", "failed"):
-        raise HTTPException(409, "Wait until the current job finishes")
+        if not row:
+            raise HTTPException(404, "Job not found")
+        if row["state"] not in ("needs_review", "completed", "failed"):
+            raise HTTPException(409, "Wait until the current job finishes")
+        if not clear_voiceover and not body.narration_media_id:
+            body = body.model_copy(update={"narration_media_id": job_voiceover(db, job_id)})
     result = create_job(body, tasks)
     if result["id"] == job_id:
         raise HTTPException(409, "A revision needs a new request ID")

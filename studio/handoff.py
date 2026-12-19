@@ -47,11 +47,13 @@ def make_router(connect, projects):
                     raise HTTPException(409, 'The edit files are incomplete')
                 edit = json.loads(edit_path.read_text(encoding='utf-8'))
                 ids = list(dict.fromkeys(clip['media_id'] for clip in edit['clips']))
-                assembly = db.execute('SELECT manifest FROM story_assemblies WHERE job_id=?', (body.job_id,)).fetchone()
-                if assembly:
-                    audio = json.loads(assembly['manifest']).get('narration_media_id')
-                    if audio and audio not in ids:
-                        ids.append(audio)
+                audio = edit.get('narration_media_id')
+                if 'narration_media_id' not in edit:
+                    assembly = db.execute('SELECT manifest FROM story_assemblies WHERE job_id=?', (body.job_id,)).fetchone()
+                    if assembly:
+                        audio = json.loads(assembly['manifest']).get('narration_media_id')
+                if audio and audio not in ids:
+                    ids.append(audio)
                 media = []
                 for media_id in ids:
                     row = db.execute('SELECT id,name,stored_path,sha256 FROM media WHERE id=?', (media_id,)).fetchone()

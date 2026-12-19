@@ -4,13 +4,18 @@
     {
       "parameters": {
         "formTitle": "Render an approved plan",
-        "formDescription": "Review the plan in the local studio before entering its ID.",
+        "formDescription": "Review the plan before starting the edit. You can also add a registered voiceover.",
         "formFields": {
           "values": [
             {
               "fieldLabel": "Plan ID",
               "fieldType": "text",
               "requiredField": true
+            },
+            {
+              "fieldLabel": "Voiceover media ID",
+              "fieldType": "text",
+              "requiredField": false
             }
           ]
         },
@@ -38,7 +43,10 @@
       "parameters": {
         "method": "POST",
         "url": "={{ 'http://127.0.0.1:8765/creative-plan/' + encodeURIComponent($json['Plan ID']) + '/render' }}",
-        "sendBody": false,
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({narration_media_id: ($json['Voiceover media ID'] || '').trim() || null}) }}",
         "options": {}
       },
       "id": "b024a110-7622-4ca3-8caf-3ba854ac28a8",
