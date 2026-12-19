@@ -5,6 +5,11 @@ plugins {
 android {
     namespace = "studio.phonemedia"
     compileSdk = 36
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
     defaultConfig {
         applicationId = "studio.phonemedia"
         minSdk = 29

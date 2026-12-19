@@ -134,15 +134,20 @@ class Catalogue:
                    OR n.tags LIKE ? OR n.description LIKE ?) ORDER BY a.captured DESC LIMIT ?''',
                 ('%' + query + '%',) * 4 + (min(max(limit, 1), 500),))]
 
-    def update_notes(self, device, volume, media_id, revision, *, tags='', description='',
-                     review='pending', active=False, offline=False, unsupported=False):
+    def update_notes(self, device, volume, media_id, revision, *, tags=None, description=None,
+                     review='pending', active=None, offline=None, unsupported=None):
         if review not in ('pending', 'keep', 'unwanted', 'later'):
             raise ValueError('Invalid review status')
         with self.connect() as db:
-            cur = db.execute('''UPDATE notes SET tags=?,description=?,review=?,active=?,offline=?,unsupported=?
+            cur = db.execute('''UPDATE notes SET tags=COALESCE(?,tags),description=COALESCE(?,description),
+                review=?,active=COALESCE(?,active),offline=COALESCE(?,offline),unsupported=COALESCE(?,unsupported)
                 WHERE device=? AND volume=? AND media_id=? AND revision=?''',
-                (tags[:2000], description[:10000], review, int(active), int(offline),
-                 int(unsupported), device, volume, str(media_id), str(revision)))
+                (tags[:2000] if tags is not None else None,
+                 description[:10000] if description is not None else None, review,
+                 int(active) if active is not None else None,
+                 int(offline) if offline is not None else None,
+                 int(unsupported) if unsupported is not None else None,
+                 device, volume, str(media_id), str(revision)))
             if not cur.rowcount:
                 raise ValueError('Asset revision unavailable')
 

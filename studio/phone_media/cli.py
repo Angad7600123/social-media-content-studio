@@ -23,10 +23,32 @@ def main():
     protect.add_argument('device')
     protect.add_argument('volume')
     protect.add_argument('media_id')
+    notes = commands.add_parser('review')
+    notes.add_argument('device')
+    notes.add_argument('volume')
+    notes.add_argument('media_id')
+    notes.add_argument('revision')
+    notes.add_argument('--decision', choices=['pending', 'keep', 'unwanted', 'later'], required=True)
+    notes.add_argument('--tags')
+    notes.add_argument('--description')
+    notes.add_argument('--active', action='store_true', default=None)
+    notes.add_argument('--offline', action='store_true', default=None)
+    notes.add_argument('--unsupported', action='store_true', default=None)
+    evidence = commands.add_parser('record-backup-evidence')
+    evidence.add_argument('device')
+    evidence.add_argument('volume')
+    evidence.add_argument('media_id')
+    evidence.add_argument('revision')
+    evidence.add_argument('--account', required=True)
+    evidence.add_argument('--verified-on', required=True)
+    evidence.add_argument('--quality', required=True)
+    evidence.add_argument('--viewed', action='store_true', required=True)
     revoke = commands.add_parser('revoke')
     revoke.add_argument('device')
     analyse = commands.add_parser('analyse-preview')
     analyse.add_argument('path', type=Path)
+    describe = commands.add_parser('describe-preview')
+    describe.add_argument('path', type=Path)
     bundle = commands.add_parser('import-bundle')
     bundle.add_argument('path', type=Path)
     stage = commands.add_parser('stage-original')
@@ -46,12 +68,25 @@ def main():
     elif args.command == 'protect':
         catalogue.set_protected(args.device, args.volume, args.media_id, True)
         result = {'protected': True}
+    elif args.command == 'review':
+        catalogue.update_notes(args.device, args.volume, args.media_id, args.revision,
+                               tags=args.tags, description=args.description, review=args.decision,
+                               active=args.active, offline=args.offline, unsupported=args.unsupported)
+        result = {'recorded': True}
+    elif args.command == 'record-backup-evidence':
+        catalogue.record_evidence(args.device, args.volume, args.media_id, args.revision,
+                                  {'account': args.account, 'verified_on': args.verified_on,
+                                   'quality': args.quality, 'viewed': args.viewed})
+        result = {'recorded': True}
     elif args.command == 'revoke':
         catalogue.revoke_device(args.device)
         result = {'revoked': True}
     elif args.command == 'analyse-preview':
         from .analysis import analyse_preview
         result = analyse_preview(args.path)
+    elif args.command == 'describe-preview':
+        from .analysis import describe_preview
+        result = describe_preview(args.path, args.db.parent.parent / '.Temporary' / 'Previews')
     elif args.command == 'import-bundle':
         from .bundle import import_bundle
         result = import_bundle(catalogue, args.path, args.db.parent.parent / '.Temporary' / 'Previews')

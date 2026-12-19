@@ -4,6 +4,7 @@ import json
 import math
 import zipfile
 from pathlib import Path
+from .cache import clear_expired
 
 
 def import_bundle(catalogue, bundle_path, cache_path):
@@ -35,9 +36,13 @@ def import_bundle(catalogue, bundle_path, cache_path):
                 if not data.startswith(b'\xff\xd8\xff'):
                     raise ValueError('Invalid JPEG')
                 pending.append((item, time, data))
+        cache.mkdir(parents=True, exist_ok=True)
+        clear_expired(cache)
+        current = sum(p.stat().st_size for p in cache.iterdir() if p.is_file() and not p.is_symlink())
+        if current + total > 2 * 1024**3:
+            raise ValueError('Preview cache limit reached')
         accepted = catalogue.ingest(manifest['device'], manifest['volume'], items,
                                     {'Selected'}, manifest['scan_id'])
-        cache.mkdir(parents=True, exist_ok=True)
         for item, time, data in pending:
             destination = cache / (hashlib.sha256(data).hexdigest() + '.jpg')
             destination.write_bytes(data)
