@@ -18,6 +18,7 @@ def main():
     search.add_argument('--query', default='')
     search.add_argument('--profile', choices=['personal', 'business'], default='personal')
     commands.add_parser('similar')
+    commands.add_parser('candidates')
     report = commands.add_parser('report')
     report.add_argument('--months', type=int, choices=[4, 5], default=5)
     protect = commands.add_parser('protect')
@@ -68,6 +69,10 @@ def main():
         from .analysis import similar_previews
         result = {'pairs': similar_previews(catalogue.search(limit=300), catalogue),
                   'note': 'Visual similarity of previews does not establish duplicate originals.'}
+    elif args.command == 'candidates':
+        from .analysis import technical_candidates
+        result = {'items': technical_candidates(catalogue.search(limit=100), catalogue),
+                  'note': 'Technical suggestions only. No automatic transfer or deletion.'}
     elif args.command == 'report':
         result = catalogue.archive_report(months=args.months)
     elif args.command == 'protect':

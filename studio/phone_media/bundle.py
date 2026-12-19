@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import os
 import zipfile
 from pathlib import Path
 from .cache import clear_expired
@@ -21,7 +22,7 @@ def import_bundle(catalogue, bundle_path, cache_path):
         pending = []
         total = 0
         for item in items:
-            if item.get('folder') != 'Selected':
+            if item.get('folder') not in ('Selected', 'Camera', 'Other'):
                 raise ValueError('Unexpected folder')
             for frame in item.get('frames', []):
                 path = frame['path']
@@ -42,10 +43,17 @@ def import_bundle(catalogue, bundle_path, cache_path):
         if current + total > 2 * 1024**3:
             raise ValueError('Preview cache limit reached')
         accepted = catalogue.ingest(manifest['device'], manifest['volume'], items,
-                                    {'Selected'}, manifest['scan_id'])
+                                    {'Selected', 'Camera', 'Other'}, manifest['scan_id'])
         for item, time, data in pending:
             destination = cache / (hashlib.sha256(data).hexdigest() + '.jpg')
-            destination.write_bytes(data)
+            try:
+                fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                if destination.is_symlink() or not destination.is_file() or hashlib.sha256(destination.read_bytes()).digest() != hashlib.sha256(data).digest():
+                    raise ValueError('Cached preview mismatch')
+            else:
+                with os.fdopen(fd, 'wb') as output:
+                    output.write(data)
             catalogue.add_frame(manifest['device'], manifest['volume'], item['id'],
                                 item['revision'], time, destination)
     return {'accepted': accepted, 'frames': len(pending)}

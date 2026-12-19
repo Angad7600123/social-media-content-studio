@@ -87,6 +87,7 @@ def make_router(content_root):
                 "padding:0 1rem;color:#182339}li{padding:.7rem;border-bottom:1px solid #ddd}button{margin:.3rem}</style>"
                 "<h1>Phone Media</h1><p>Selected previews. Availability does not confirm the phone is connected. "
                 "Marking an item unwanted records your choice and does not remove it.</p>"
+                "<p><a href='/phone-media/candidates'>Technical suggestions</a></p>"
                 "<p>Import a preview bundle saved in the content folder.</p>"
                 "<input id='bundle-path' placeholder='Full path to preview ZIP' size='45'>"
                 "<button id='import-bundle' type='button'>Import previews</button><span id='import-message'></span>"
@@ -136,6 +137,21 @@ def make_router(content_root):
                         revision:d.revision,account,verified_on,quality,viewed:true})});
                     message.textContent=response.ok ? ' Backup check recorded.' : ' Could not record the check.';
                 }));</script>""")
+
+    @router.get('/phone-media/candidates', response_class=HTMLResponse)
+    def candidates():
+        from .analysis import technical_candidates
+        catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        items = technical_candidates(catalogue.search(limit=100), catalogue)
+        rows = ''.join(f"<li>{html.escape(item['name'])} · {item['technical_score']}/100 · "
+                       f"{html.escape(item['coverage'])} · sample {item['sample_time']:.1f}s"
+                       f"<br>{html.escape(item['reason'])}</li>" for item in items)
+        return ("<!doctype html><meta name='viewport' content='width=device-width, initial-scale=1'>"
+                "<title>Technical suggestions</title><h1>Technical suggestions</h1>"
+                "<p>Based on exposure and edge detail in up to three preview frames. "
+                "These scores do not measure creative or personal value.</p><ol>" +
+                (rows or '<li>No cached previews available.</li>') +
+                "</ol><p><a href='/phone-media'>Back to Phone Media</a></p>")
 
     @router.post('/phone-media/review')
     def review(body: Review, request: Request):

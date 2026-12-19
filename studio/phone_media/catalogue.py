@@ -38,6 +38,12 @@ class Catalogue:
                     revision TEXT NOT NULL, sample_time REAL NOT NULL, path TEXT NOT NULL,
                     PRIMARY KEY(device,volume,media_id,revision,sample_time)
                 );
+                CREATE TABLE IF NOT EXISTS asset_details (
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '', duration REAL,
+                    sampling_limited INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(device,volume,media_id)
+                );
             """)
 
     @contextmanager
@@ -91,6 +97,16 @@ class Catalogue:
                 """, (device, volume, str(item['id']), str(item['revision'])))
                 db.execute('DELETE FROM frames WHERE device=? AND volume=? AND media_id=? AND revision!=?',
                            (device, volume, str(item['id']), str(item['revision'])))
+                duration = item.get('duration_seconds')
+                if duration is not None:
+                    duration = float(duration)
+                    if not __import__('math').isfinite(duration) or duration < 0:
+                        raise ValueError('Invalid duration')
+                db.execute('''INSERT INTO asset_details VALUES(?,?,?,?,?,?,?)
+                    ON CONFLICT(device,volume,media_id) DO UPDATE SET revision=excluded.revision,
+                    mime=excluded.mime,duration=excluded.duration,sampling_limited=excluded.sampling_limited''',
+                    (device, volume, str(item['id']), str(item['revision']),
+                     str(item.get('mime', ''))[:200], duration, int(bool(item.get('sampling_limited', False)))))
                 count += 1
             if scan_id:
                 db.execute('INSERT INTO scans VALUES(?,?,?)', (scan_id, digest, count))
@@ -156,8 +172,11 @@ class Catalogue:
             raise PermissionError('Phone media unavailable for this profile')
         with self.connect() as db:
             return [dict(row) for row in db.execute(
-                '''SELECT a.*,n.tags,n.description,n.review FROM assets a LEFT JOIN notes n
+                '''SELECT a.*,n.tags,n.description,n.review,d.mime,d.duration,d.sampling_limited
+                   FROM assets a LEFT JOIN notes n
                    ON a.device=n.device AND a.volume=n.volume AND a.media_id=n.media_id
+                   LEFT JOIN asset_details d ON a.device=d.device AND a.volume=d.volume
+                     AND a.media_id=d.media_id AND a.revision=d.revision
                    WHERE a.available=1 AND (a.name LIKE ? OR a.folder LIKE ?
                    OR n.tags LIKE ? OR n.description LIKE ?) ORDER BY a.captured DESC LIMIT ?''',
                 ('%' + query + '%',) * 4 + (min(max(limit, 1), 500),))]

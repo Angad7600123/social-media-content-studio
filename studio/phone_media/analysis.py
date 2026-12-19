@@ -47,6 +47,33 @@ def similar_previews(items, catalogue, max_distance=8):
     return groups
 
 
+def technical_candidates(items, catalogue):
+    """Rank available previews by simple exposure and detail measurements."""
+    import math
+    candidates = []
+    for item in items[:100]:
+        frames = catalogue.frames(item['device'], item['volume'], item['media_id'])
+        measurements = []
+        for frame in frames[:3]:
+            try:
+                value = analyse_preview(frame['path'])
+            except ValueError:
+                continue
+            detail = min(1.0, math.log1p(value['sharpness']) / math.log1p(500))
+            exposure = max(0.0, 1.0 - abs(value['brightness'] - 128) / 128)
+            measurements.append((round(100 * (0.6 * detail + 0.4 * exposure)),
+                                 frame['sample_time'], value))
+        if measurements:
+            score, timestamp, values = max(measurements, key=lambda x: x[0])
+            candidates.append({'device': item['device'], 'volume': item['volume'],
+                               'media_id': item['media_id'], 'name': item['name'],
+                               'technical_score': score, 'sample_time': timestamp,
+                               'brightness': values['brightness'], 'sharpness': values['sharpness'],
+                               'coverage': f'{len(measurements)} sampled preview(s)',
+                               'reason': 'Relative exposure and edge detail; personal value and creative fit are unknown.'})
+    return sorted(candidates, key=lambda item: item['technical_score'], reverse=True)
+
+
 def describe_preview(path, cache_root):
     """Describe a cached preview using only the local Ollama endpoint."""
     root = Path(cache_root).resolve(strict=True)

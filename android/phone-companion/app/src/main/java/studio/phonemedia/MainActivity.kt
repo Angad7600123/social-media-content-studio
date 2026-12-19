@@ -13,10 +13,20 @@ import android.provider.MediaStore
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.EditText
 import android.widget.TextView
+import android.widget.ScrollView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.net.URL
+import java.net.InetAddress
+import java.net.Inet4Address
+import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
 import java.util.UUID
 import java.security.MessageDigest
 import java.time.Instant
@@ -58,6 +68,44 @@ class MainActivity : Activity() {
                 startActivityForResult(intent, 1)
             }
         })
+        val address = EditText(this).apply { hint = "Laptop address, for example 192.168.1.2:8766" }
+        val fingerprint = EditText(this).apply { hint = "Certificate SHA-256 from laptop" }
+        val code = EditText(this).apply {
+            hint = "One-time code from laptop"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        panel.addView(address)
+        panel.addView(fingerprint)
+        panel.addView(code)
+        panel.addView(Button(this).apply {
+            text = "Send selected previews to laptop"
+            setOnClickListener {
+                if (selected.isEmpty()) { status.text = "Choose media first."; return@setOnClickListener }
+                val host = address.text.toString().trim()
+                val pin = fingerprint.text.toString().trim().lowercase()
+                val token = code.text.toString().trim()
+                if (!host.matches(Regex("[0-9.]+:[0-9]{1,5}")) ||
+                    !pin.matches(Regex("[a-f0-9]{64}")) || token.length < 32) {
+                    status.text = "Enter the address, fingerprint and one-time code from the laptop."
+                    return@setOnClickListener
+                }
+                val inputs = selected.toList()
+                status.text = "Preparing selected previews…"
+                Thread {
+                    val tmp = java.io.File.createTempFile("phone-previews-", ".zip", cacheDir)
+                    try {
+                        tmp.outputStream().use { createBundle(it, inputs) }
+                        sendBundle(host, pin, token, tmp)
+                        runOnUiThread {
+                            code.setText("")
+                            status.text = "Selected previews sent to the laptop. Originals remain on the phone."
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread { status.text = "Connection or preview transfer failed. Check the laptop session." }
+                    } finally { tmp.delete() }
+                }.start()
+            }
+        })
         panel.addView(Button(this).apply {
             text = "Save preview bundle"
             setOnClickListener {
@@ -69,7 +117,7 @@ class MainActivity : Activity() {
                 }, 2)
             }
         })
-        setContentView(panel)
+        setContentView(ScrollView(this).apply { addView(panel) })
     }
 
     @Deprecated("Legacy picker works across supported Android versions")
@@ -87,7 +135,8 @@ class MainActivity : Activity() {
             status.text = "Preparing previews…"
             Thread {
                 try {
-                    createBundle(destination, inputs)
+                    val output = contentResolver.openOutputStream(destination) ?: error("Cannot open destination")
+                    output.use { createBundle(it, inputs) }
                     runOnUiThread { status.text = "Preview bundle saved. No originals were transferred." }
                 } catch (e: Exception) {
                     runOnUiThread { status.text = "Unable to save the complete bundle. Try again." }
@@ -96,9 +145,45 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun createBundle(destination: Uri, inputs: List<Uri>) {
+    private fun sendBundle(host: String, pin: String, token: String, file: java.io.File) {
+        require(file.length() in 1L..100_000_000L)
+        val parts = host.split(":")
+        require(parts.size == 2 && parts[1].toInt() in 1..65535)
+        val address = InetAddress.getByName(parts[0])
+        require(address is Inet4Address && address.isSiteLocalAddress)
+        val manager = object : X509TrustManager {
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
+                throw java.security.cert.CertificateException("Client certificates are not accepted")
+            }
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                if (chain.isEmpty()) throw java.security.cert.CertificateException("Missing server certificate")
+                val actual = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
+                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                if (!MessageDigest.isEqual(actual.toByteArray(), pin.toByteArray()))
+                    throw java.security.cert.CertificateException("Certificate does not match")
+            }
+        }
+        val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(manager), null) }
+        val connection = URL("https://$host/preview-bundle").openConnection() as HttpsURLConnection
+        try {
+            connection.sslSocketFactory = context.socketFactory
+            connection.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+            connection.connectTimeout = 15000
+            connection.readTimeout = 60000
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(file.length())
+            connection.setRequestProperty("Content-Type", "application/zip")
+            connection.setRequestProperty("X-Phone-Code", token)
+            connection.outputStream.use { output -> file.inputStream().use { it.copyTo(output) } }
+            if (connection.responseCode != 200) error("Preview transfer rejected")
+            connection.inputStream.close()
+        } finally { connection.disconnect() }
+    }
+
+    private fun createBundle(output: OutputStream, inputs: List<Uri>) {
         val items = JSONArray()
-        val output = contentResolver.openOutputStream(destination) ?: error("Cannot open destination")
         ZipOutputStream(output).use { zip ->
             inputs.forEachIndexed { index, uri ->
                 val mime = contentResolver.getType(uri) ?: return@forEachIndexed
@@ -107,16 +192,22 @@ class MainActivity : Activity() {
                 var size = 0L
                 var modified: Long? = null
                 var taken: Long? = null
+                var folder = "Selected"
                 info?.use {
                     if (it.moveToFirst()) {
                         val nameColumn = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         val sizeColumn = it.getColumnIndex(OpenableColumns.SIZE)
                         val modifiedColumn = it.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                         val takenColumn = it.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
+                        val pathColumn = it.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                         if (nameColumn >= 0) name = it.getString(nameColumn) ?: name
                         if (sizeColumn >= 0 && !it.isNull(sizeColumn)) size = it.getLong(sizeColumn)
                         if (modifiedColumn >= 0 && !it.isNull(modifiedColumn)) modified = it.getLong(modifiedColumn)
                         if (takenColumn >= 0 && !it.isNull(takenColumn)) taken = it.getLong(takenColumn)
+                        if (pathColumn >= 0 && !it.isNull(pathColumn)) {
+                            val relative = (it.getString(pathColumn) ?: "").trim('/').lowercase()
+                            folder = if (relative == "dcim/camera") "Camera" else "Other"
+                        }
                     }
                 }
                 val assetId = MessageDigest.getInstance("SHA-256").digest(uri.toString().toByteArray())
@@ -126,7 +217,7 @@ class MainActivity : Activity() {
                     Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate().toString()
                 }
                 val item = JSONObject().put("id", assetId).put("revision", revision)
-                    .put("folder", "Selected").put("name", name).put("size", size)
+                    .put("folder", folder).put("name", name).put("size", size)
                     .put("mime", mime).put("captured", capture ?: JSONObject.NULL)
                 val frames = JSONArray()
                 if (mime.startsWith("image/")) {
