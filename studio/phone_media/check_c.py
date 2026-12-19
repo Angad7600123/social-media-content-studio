@@ -178,6 +178,29 @@ def run():
                 time.sleep(1)
             assert revised['state'] == 'needs_review'
             assert digest_file(output) == original_preview_hash
+            # Simulate a persisted in-progress edit, then restart the isolated worker.
+            db = sqlite3.connect(database)
+            db.execute("UPDATE jobs SET state='editing' WHERE id=?", (revision_id,))
+            db.commit()
+            db.close()
+            process.terminate()
+            process.wait(timeout=10)
+            process = subprocess.Popen([sys.executable, '-B', '-m', 'uvicorn',
+                'studio.phone_media.private_worker:app', '--host', '127.0.0.1', '--port', '8767'],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            recovered = None
+            for _ in range(120):
+                if process.poll() is not None:
+                    raise RuntimeError('Private worker did not restart')
+                try:
+                    recovered = call('GET', 'http://127.0.0.1:8767/jobs/' + revision_id)
+                    if recovered['state'] in ('needs_review', 'failed'):
+                        break
+                except (OSError, URLError):
+                    pass
+                time.sleep(1)
+            assert recovered and recovered['state'] == 'needs_review'
+            assert digest_file(output) == original_preview_hash
             cleanup = subprocess.run([sys.executable, '-B', '-m', 'studio.phone_media.private_entry',
                 'cleanup-staged', *scope], env=env, check=True, capture_output=True, text=True, timeout=30)
             assert json.loads(cleanup.stdout)['staging_removed']
