@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from .catalogue import Catalogue
 from .dashboard import make_router
 from .maintenance import run_once
+from .backup import create_backup, verify_backup, recover_copy
 
 
 def run():
@@ -44,6 +45,13 @@ def run():
         assert not c.search(profile='personal', usage='used')
         c.set_event('test', 'local', 'camera', '1', 'Test event')
         assert [item['media_id'] for item in c.search('Test event')] == ['camera']
+        snapshot = create_backup(root / 'Phone Media')
+        assert verify_backup(snapshot['path'])['valid']
+        recovered = recover_copy(root / 'Phone Media', snapshot['path'])
+        assert not recovered['live_data_changed']
+        recovered_db = sqlite3.connect(Path(recovered['path']) / 'catalogue.sqlite')
+        assert recovered_db.execute("SELECT value FROM legacy_marker").fetchone()[0] == 'preserved'
+        recovered_db.close()
         assert run_once(root, date(2026, 12, 19))['weekly_report_created']
         assert not run_once(root, date(2026, 12, 19))['weekly_report_created']
         app = FastAPI()

@@ -57,8 +57,15 @@ def main():
     stage.add_argument('path', type=Path)
     stage.add_argument('--sha256', required=True)
     commands.add_parser('clear-expired-previews')
+    commands.add_parser('backup-metadata')
+    verify = commands.add_parser('verify-backup')
+    verify.add_argument('path', type=Path)
+    recover = commands.add_parser('recover-copy')
+    recover.add_argument('path', type=Path)
     args = parser.parse_args()
-    catalogue = Catalogue(args.db)
+    catalogue = (None if args.command in ('verify-backup', 'backup-metadata', 'recover-copy', 'clear-expired-previews',
+                                          'analyse-preview', 'describe-preview', 'stage-original')
+                 else Catalogue(args.db))
     if args.command == 'import-manifest':
         manifest = json.loads(args.path.read_text(encoding='utf-8-sig'))
         result = {'accepted': catalogue.ingest(manifest['device'], manifest['volume'],
@@ -103,9 +110,18 @@ def main():
     elif args.command == 'stage-original':
         from .transfer import stage_original
         result = stage_original(args.path, args.sha256, args.db.parent.parent / '.Temporary' / 'Transfers')
-    else:
+    elif args.command == 'clear-expired-previews':
         from .cache import clear_expired
         result = {'removed': clear_expired(args.db.parent.parent / '.Temporary' / 'Previews')}
+    elif args.command == 'backup-metadata':
+        from .backup import create_backup
+        result = create_backup(args.db.parent.parent)
+    elif args.command == 'verify-backup':
+        from .backup import verify_backup
+        result = verify_backup(args.path)
+    else:
+        from .backup import recover_copy
+        result = recover_copy(args.db.parent.parent, args.path)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
