@@ -13,6 +13,11 @@
               "requiredField": true
             },
             {
+              "fieldLabel": "Preview SHA-256",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
               "fieldLabel": "Review notes",
               "fieldType": "textarea",
               "requiredField": false
@@ -46,7 +51,7 @@
         "sendBody": true,
         "contentType": "raw",
         "rawContentType": "application/json",
-        "body": "={{ JSON.stringify({notes: $json['Review notes'] || ''}) }}",
+        "body": "={{ JSON.stringify({notes: $json['Review notes'] || '', preview_sha256: $json['Preview SHA-256']}) }}",
         "options": {}
       },
       "id": "8fb1c7fc-7748-4171-a261-88137436b327",

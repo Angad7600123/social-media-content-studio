@@ -45,10 +45,18 @@ with tempfile.TemporaryDirectory() as temporary:
     assert len(timeline.tracks[1]) == 2
     assert (folder / "captions.srt").is_file()
     approval_tasks = BackgroundTasks()
-    assert app.approve(result["id"], app.Review(notes="test"), approval_tasks)["state"] == "exporting"
-    app.render(result["id"], request.clips, request.transition, final=True)
+    try:
+        app.approve(result["id"], app.Review(notes="stale", preview_sha256="0" * 64), BackgroundTasks())
+        raise AssertionError("Stale preview must not be approved")
+    except app.HTTPException as exc:
+        assert exc.status_code == 409
+    assert app.approve(result["id"], app.Review(notes="test", preview_sha256=job["preview_sha256"]), approval_tasks)["state"] == "exporting"
+    app.export_approved_preview(result["id"])
     final = app.get_job(result["id"])
     assert final["state"] == "completed", final
+    import hashlib
+    with open(final['output'], 'rb') as exported:
+        assert hashlib.file_digest(exported, 'sha256').hexdigest() == job['preview_sha256']
     inspect_final = subprocess.run([app.ffmpeg(), "-i", final["output"]], capture_output=True)
     assert b"1080x1920" in inspect_final.stderr and b"Audio:" in inspect_final.stderr
     revision = request.model_copy(update={"request_id": "smoke-revision"})
@@ -95,7 +103,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert app.get_job(voice_job["id"])["state"] == "needs_review"
     assert app.get_story_assembly(voice_job["id"])["manifest"]["narration_media_id"] == voice["id"]
     voice_final_tasks = BackgroundTasks()
-    app.approve(voice_job["id"], app.Review(notes="voice test"), voice_final_tasks)
+    app.approve(voice_job["id"], app.Review(notes="voice test", preview_sha256=app.get_job(voice_job["id"])["preview_sha256"]), voice_final_tasks)
     voice_final_tasks.tasks[0].func(*voice_final_tasks.tasks[0].args, **voice_final_tasks.tasks[0].kwargs)
     assert app.get_job(voice_job["id"])["state"] == "completed"
     try:

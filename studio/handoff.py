@@ -38,9 +38,9 @@ def make_router(connect, projects):
                 job = db.execute('SELECT state,output FROM jobs WHERE id=?', (body.job_id,)).fetchone()
                 if not job:
                     raise HTTPException(404, 'Edit job not found')
-                if job['state'] not in ('needs_review', 'completed'):
-                    raise HTTPException(409, 'A completed preview or final export is required')
-                folder = projects / body.job_id
+                if job['state'] != 'completed':
+                    raise HTTPException(409, 'An approved final export is required')
+                folder = projects(body.job_id)
                 edit_path = folder / 'edit-plan.json'
                 timeline_path = folder / 'timeline.otio'
                 if not edit_path.is_file() or not timeline_path.is_file() or not job['output'] or not Path(job['output']).is_file():

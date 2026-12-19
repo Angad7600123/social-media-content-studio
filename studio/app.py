@@ -22,14 +22,27 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field, model_validator
 
 ROOT = Path(os.environ.get("STUDIO_ROOT", r"C:\Users\singh\Documents\n8n\studio-data")).resolve()
-INBOX = ROOT / "inbox"
-MEDIA = ROOT / "media"
-PROJECTS = ROOT / "projects"
-for directory in (INBOX, MEDIA, PROJECTS):
+CONTENT_ROOT = Path(os.environ.get("STUDIO_CONTENT_ROOT", str(ROOT))).resolve()
+INBOX = CONTENT_ROOT / "inbox"
+MEDIA = CONTENT_ROOT / "media"
+PROJECTS = CONTENT_ROOT / "projects"
+for directory in (ROOT, INBOX, MEDIA, PROJECTS):
     directory.mkdir(parents=True, exist_ok=True)
 DB = ROOT / "studio.sqlite"
 app = FastAPI(title="Local Content Studio")
 lock = threading.Lock()
+
+
+def project_dir(job_id):
+    current = PROJECTS / job_id
+    legacy = ROOT / 'projects' / job_id
+    return legacy if not current.exists() and legacy.exists() else current
+
+
+def analysis_dir(media_id):
+    current = CONTENT_ROOT / 'analysis' / media_id
+    legacy = ROOT / 'analysis' / media_id
+    return legacy if not current.exists() and legacy.exists() else current
 
 
 @contextmanager
@@ -166,6 +179,7 @@ class SelectedStoryAssemblyRequest(BaseModel):
 
 class Review(BaseModel):
     notes: str = Field(default="", max_length=5000)
+    preview_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
 
 
 class ProductionRequest(BaseModel):
@@ -453,7 +467,7 @@ def analyze(media_id: str):
                     "video_codec": video.codec_context.name,
                     "audio_codec": container.streams.audio[0].codec_context.name
                                    if container.streams.audio else None}
-    frame_dir = ROOT / "analysis" / media_id
+    frame_dir = analysis_dir(media_id)
     frame_dir.mkdir(parents=True, exist_ok=True)
     frames = []
     for index, fraction in enumerate((0.2, 0.5, 0.8)):
@@ -495,7 +509,7 @@ def describe(media_id: str):
     for frame in analysis["frames"]:
         descriptions.append({"time": frame["time"],
                              "description": describe_frame(frame, "qwen3-vl:4b-instruct")})
-    folder = ROOT / "analysis" / media_id
+    folder = analysis_dir(media_id)
     (folder / "descriptions.json").write_text(json.dumps(descriptions, indent=2),
                                                encoding="utf-8")
     return {"id": media_id, "frames": descriptions}
@@ -606,7 +620,7 @@ def creative_plan(body: PlanningRequest, job_id: str | None = None):
                            (job_id, "Describing local footage", index + 1, len(body.media_ids)))
         analysis = media_analysis(media_id)
         allowed[media_id] = analysis["duration"]
-        transcript_path = ROOT / "analysis" / media_id / "transcript.json"
+        transcript_path = analysis_dir(media_id) / "transcript.json"
         transcript = json.loads(transcript_path.read_text(encoding="utf-8")) if transcript_path.exists() else []
         selected = analysis["frames"][len(analysis["frames"]) // 2:len(analysis["frames"]) // 2 + 1]
         frame = selected[0]
@@ -827,7 +841,7 @@ def run_quality_review(job_id: str, body: ReviewRequest):
             raise ValueError("The preview must be ready before review")
         with connect() as db:
             db.execute("UPDATE jobs SET state='reviewing' WHERE id=?", (job_id,))
-        folder = PROJECTS / body.target_job_id / ("review-" + job_id)
+        folder = project_dir(body.target_job_id) / ("review-" + job_id)
         folder.mkdir(parents=True, exist_ok=True)
         probe = subprocess.run([ffmpeg(), "-hide_banner", "-i", str(video)], capture_output=True, timeout=30)
         match = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)",
@@ -849,7 +863,7 @@ def run_quality_review(job_id: str, body: ReviewRequest):
             frame = {"time": round(duration * fraction, 2), "path": str(target_frame)}
             observations.append({"time": frame["time"],
                                  "description": describe_frame(frame, "qwen3-vl:4b-instruct")})
-        captions = PROJECTS / body.target_job_id / "captions.srt"
+        captions = project_dir(body.target_job_id) / "captions.srt"
         caption_text = captions.read_text(encoding="utf-8")[:3000] if captions.exists() else ""
         prompt = ("Review this rough edit using ONLY these sparse sampled frame descriptions "
                   "and caption text. Do not claim to have heard the audio or watched all frames. "
@@ -918,7 +932,7 @@ def scenes(media_id: str):
     intervals = detect(str(source), ContentDetector())
     result = [{"start": round(start.get_seconds(), 3), "end": round(end.get_seconds(), 3)}
               for start, end in intervals]
-    folder = ROOT / "analysis" / media_id
+    folder = analysis_dir(media_id)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "scenes.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return {"id": media_id, "scenes": result}
@@ -937,7 +951,7 @@ def transcribe(media_id: str):
     segments, language = model.transcribe(str(source), vad_filter=True)
     result = [{"start": round(segment.start, 3), "end": round(segment.end, 3),
                "text": segment.text.strip()} for segment in segments]
-    folder = ROOT / "analysis" / media_id
+    folder = analysis_dir(media_id)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "transcript.json").write_text(json.dumps(result, indent=2, ensure_ascii=False),
                                             encoding="utf-8")
@@ -973,7 +987,7 @@ def job_voiceover(db, job_id):
 
 
 def render(job_id, clips, transition="cut", final=False):
-    folder = PROJECTS / job_id
+    folder = project_dir(job_id)
     folder.mkdir(parents=True, exist_ok=True)
     attempt = folder / "attempts" / str(uuid.uuid4())
     attempt.mkdir(parents=True, exist_ok=True)
@@ -1026,7 +1040,7 @@ def render(job_id, clips, transition="cut", final=False):
                 audio_track.append(otio.schema.Gap(source_range=otio.opentime.TimeRange(
                     otio.opentime.RationalTime(0, 30),
                     otio.opentime.RationalTime((clip.end - clip.start) * 30, 30))))
-            transcript_path = ROOT / "analysis" / clip.media_id / "transcript.json"
+            transcript_path = analysis_dir(clip.media_id) / "transcript.json"
             if transcript_path.exists():
                 for line in json.loads(transcript_path.read_text(encoding="utf-8")):
                     start = max(clip.start, line["start"])
@@ -1043,7 +1057,7 @@ def render(job_id, clips, transition="cut", final=False):
             if not has_audio:
                 command += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
             duration = clip.end - clip.start
-            width, height = (1080, 1920) if final else (720, 1280)
+            width, height = (1080, 1920)
             video_filter = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
                             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p")
             if transition == "fade":
@@ -1265,7 +1279,11 @@ def get_job(job_id: str):
                          (job_id,)).fetchone()
     if not row:
         raise HTTPException(404, "Job not found")
-    return dict(row)
+    result = dict(row)
+    if row['state'] == 'needs_review' and row['output'] and Path(row['output']).is_file():
+        with open(row['output'], 'rb') as preview_file:
+            result['preview_sha256'] = hashlib.file_digest(preview_file, 'sha256').hexdigest()
+    return result
 
 
 @app.get("/jobs/{job_id}/preview")
@@ -1281,7 +1299,7 @@ def project_file(job_id: str, name: str):
     get_job(job_id)
     if name not in ("timeline.otio", "captions.srt", "edit-plan.json", "planned-narration.srt"):
         raise HTTPException(404, "File not found")
-    path = PROJECTS / job_id / name
+    path = project_dir(job_id) / name
     if not path.is_file():
         raise HTTPException(404, "File not ready")
     return FileResponse(path, filename=name)
@@ -1290,24 +1308,59 @@ def project_file(job_id: str, name: str):
 @app.post("/jobs/{job_id}/approve")
 def approve(job_id: str, review: Review, tasks: BackgroundTasks):
     with lock, connect() as db:
-        row = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
+        row = db.execute("SELECT state,output FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Job not found")
         if row["state"] != "needs_review":
             raise HTTPException(409, "Only finished previews can be approved")
-        plan_file = PROJECTS / job_id / "edit-plan.json"
+        if not row['output'] or not Path(row['output']).is_file():
+            raise HTTPException(409, 'The review preview is missing')
+        with open(row['output'], 'rb') as preview_file:
+            actual = hashlib.file_digest(preview_file, 'sha256').hexdigest()
+        if actual != review.preview_sha256:
+            raise HTTPException(409, 'The preview changed; review the current version before approving')
+        plan_file = project_dir(job_id) / "edit-plan.json"
         if not plan_file.is_file():
             raise HTTPException(409, "The edit plan is missing")
         plan = json.loads(plan_file.read_text(encoding="utf-8"))
         clips = [Clip(**clip) for clip in plan["clips"]]
         db.execute("INSERT OR REPLACE INTO reviews(job_id,decision,notes) VALUES (?,?,?)",
-                   (job_id, "approved", review.notes))
+                   (job_id, "approved", json.dumps({'notes': review.notes, 'preview_sha256': actual})))
         updated = db.execute("UPDATE jobs SET state='exporting' WHERE id=? AND state='needs_review'",
                              (job_id,))
         if updated.rowcount != 1:
             raise HTTPException(409, "This preview has already been approved")
-    tasks.add_task(render, job_id, clips, plan["transition"], True)
+    tasks.add_task(export_approved_preview, job_id)
     return {"id": job_id, "state": "exporting"}
+
+
+def export_approved_preview(job_id: str):
+    """Copy the reviewed master byte-for-byte; never rerender after approval."""
+    try:
+        with connect() as db:
+            row = db.execute("SELECT output FROM jobs WHERE id=?", (job_id,)).fetchone()
+            review = db.execute("SELECT notes FROM reviews WHERE job_id=? AND decision='approved'", (job_id,)).fetchone()
+        if not row or not review:
+            raise ValueError('Approved preview record is missing')
+        expected = json.loads(review['notes'])['preview_sha256']
+        source = Path(row['output'])
+        destination = project_dir(job_id) / 'final.mp4'
+        temporary = project_dir(job_id) / ('approved-' + str(uuid.uuid4()) + '.tmp')
+        try:
+            with source.open('rb') as src, temporary.open('xb') as dst:
+                shutil.copyfileobj(src, dst)
+            with temporary.open('rb') as copied:
+                actual = hashlib.file_digest(copied, 'sha256').hexdigest()
+            if actual != expected:
+                raise ValueError('Approved preview changed before export; review again')
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+        with connect() as db:
+            db.execute("UPDATE jobs SET state='completed',output=?,error=NULL WHERE id=?", (str(destination), job_id))
+    except Exception as exc:
+        with connect() as db:
+            db.execute("UPDATE jobs SET state='failed',error=? WHERE id=?", (str(exc), job_id))
 
 
 @app.post("/jobs/{job_id}/revise")
@@ -1345,8 +1398,7 @@ def recover_jobs():
         try:
             data = json.loads(row["request"])
             if state == "exporting":
-                plan = json.loads((PROJECTS / job_id / "edit-plan.json").read_text(encoding="utf-8"))
-                render(job_id, [Clip(**clip) for clip in plan["clips"]], plan["transition"], True)
+                export_approved_preview(job_id)
             elif "files" in data:
                 produce(job_id, ProductionRequest.model_validate(data))
             elif "clips" in data:
@@ -1388,7 +1440,7 @@ from studio.projects import make_router as make_project_router
 app.include_router(make_project_router(connect, lock, EditRequest, create_job))
 
 from studio.handoff import make_router as make_handoff_router
-app.include_router(make_handoff_router(connect, PROJECTS))
+app.include_router(make_handoff_router(connect, project_dir))
 
 from studio.notion_import import make_router as make_notion_router
 app.include_router(make_notion_router(connect, lock))

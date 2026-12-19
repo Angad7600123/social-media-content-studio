@@ -3,6 +3,9 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $projectRoot '.venv313\Scripts\python.exe'
 $n8n = 'C:\Users\singh\AppData\Roaming\npm\node_modules\n8n\bin\n8n'
 $env:STUDIO_ROOT = 'C:\Users\singh\Documents\n8n\studio-data'
+if (-not $env:STUDIO_CONTENT_ROOT) {
+    $env:STUDIO_CONTENT_ROOT = [Environment]::GetEnvironmentVariable('STUDIO_CONTENT_ROOT', 'User')
+}
 $env:N8N_USER_FOLDER = 'C:\Users\singh\Documents\n8n\data'
 $env:N8N_LISTEN_ADDRESS = '127.0.0.1'
 $env:N8N_DIAGNOSTICS_ENABLED = 'false'
