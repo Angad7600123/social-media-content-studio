@@ -23,4 +23,16 @@ studio/n8n-*-import.json
 !studio/phone_media/
 studio/phone_media/*
 !studio/phone_media/*.py
+!studio/phone_media/README.md
 !PHONE-MEDIA-STATUS.md
+!android/
+android/*
+!android/phone-companion/
+android/phone-companion/*
+!android/phone-companion/*.gradle.kts
+!android/phone-companion/gradle.properties
+!android/phone-companion/app/
+android/phone-companion/app/*
+!android/phone-companion/app/*.gradle.kts
+!android/phone-companion/app/src/
+!android/phone-companion/app/src/**

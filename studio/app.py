@@ -402,7 +402,8 @@ def dashboard():
             "<section class='card'><h3>Edit my videos</h3><p>Turn clips in your inbox into a preview using the existing n8n workflow.</p>"
             "<a class='action' href='http://127.0.0.1:5678/form/cb938f06-352d-4fa0-8e10-59cf3611c001'>Start an edit</a></section>"
             "<section class='card'><h3>Business explainer</h3><p>Begin with a source record for the claims you want to review.</p>"
-            "<a class='action' href='http://127.0.0.1:5678/form/656464bd-c469-4473-81bb-cbd603959f2f'>Add sources</a></section></div>"
+            "<a class='action' href='http://127.0.0.1:5678/form/656464bd-c469-4473-81bb-cbd603959f2f'>Add sources</a></section>"
+            + ("<section class='card'><h3>Phone Media</h3><p>Browse selected phone previews.</p><a class='action' href='/phone-media'>Open catalogue</a></section>" if os.environ.get('STUDIO_PHONE_MEDIA_ENABLED') == '1' else "") + "</div>"
             "<h2>Storyboards to review</h2><ul>" + (storyboard_items or "<li>No storyboards yet.</li>") + "</ul>"
             "<h2>Recent video jobs</h2><ul>" + ("".join(items) or "<li>No video jobs yet.</li>") + "</ul>"
             "<details><summary>Advanced steps and connections</summary><p>These existing workflows support the main paths and can be opened when needed.</p><ul>"
@@ -1554,4 +1555,8 @@ app.include_router(make_handoff_router(connect, project_dir))
 
 from studio.notion_import import make_router as make_notion_router
 app.include_router(make_notion_router(connect, lock))
+
+if os.environ.get('STUDIO_PHONE_MEDIA_ENABLED') == '1':
+    from studio.phone_media.dashboard import make_router as make_phone_media_router
+    app.include_router(make_phone_media_router(CONTENT_ROOT))
 
