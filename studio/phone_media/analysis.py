@@ -23,6 +23,30 @@ def analyse_preview(path):
     }
 
 
+def similar_previews(items, catalogue, max_distance=8):
+    """Compare first cached frames using perceptual hashes, not original-file equality."""
+    groups = []
+    seen = []
+    for item in items[:300]:
+        frames = catalogue.frames(item['device'], item['volume'], item['media_id'])
+        if not frames:
+            continue
+        image = cv2.imread(frames[0]['path'], cv2.IMREAD_GRAYSCALE)
+        if image is None:
+            continue
+        small = cv2.resize(image, (32, 32)).astype('float32')
+        frequency = cv2.dct(small)[:8, :8]
+        bits = frequency > float(__import__('numpy').median(frequency[1:, :]))
+        identity = {'device': item['device'], 'volume': item['volume'],
+                    'media_id': item['media_id'], 'name': item['name']}
+        for other, other_bits in seen:
+            distance = int((bits != other_bits).sum())
+            if distance <= max_distance:
+                groups.append({'first': other, 'second': identity, 'distance': distance})
+        seen.append((identity, bits))
+    return groups
+
+
 def describe_preview(path, cache_root):
     """Describe a cached preview using only the local Ollama endpoint."""
     root = Path(cache_root).resolve(strict=True)

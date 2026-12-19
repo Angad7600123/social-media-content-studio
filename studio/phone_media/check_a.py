@@ -1,13 +1,18 @@
 """Check A using only disposable synthetic catalogue entries."""
 import tempfile
+import re
 from datetime import date
 from pathlib import Path
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from .catalogue import Catalogue
+from .dashboard import make_router
 
 
 def run():
     with tempfile.TemporaryDirectory() as tmp:
-        c = Catalogue(Path(tmp) / 'catalogue.sqlite')
+        root = Path(tmp)
+        c = Catalogue(root / 'Phone Media' / 'Metadata' / 'catalogue.sqlite')
         def item(i, folder):
             return {'id': i, 'revision': '1', 'folder': folder, 'name': i,
                     'captured': '2020-01-01', 'size': 12}
@@ -19,6 +24,17 @@ def run():
         report = {x['media_id']: x['reason'] for x in c.archive_report(date(2026, 12, 19))['items']}
         assert report == {'camera': 'verify existing Camera backup',
                           'other': 'other folder backup unverified', 'protected': 'protected'}
+        app = FastAPI()
+        app.include_router(make_router(root))
+        client = TestClient(app)
+        page = client.get('/phone-media')
+        assert page.status_code == 200
+        token = re.search(r"const token='([^']+)'", page.text).group(1)
+        payload = {'device': 'test', 'volume': 'local', 'media_id': 'camera',
+                   'revision': '1', 'decision': 'later'}
+        assert client.post('/phone-media/review', json=payload).status_code == 403
+        assert client.post('/phone-media/review', json=payload, headers={
+            'Origin': 'http://127.0.0.1:8765', 'X-Phone-Token': token}).status_code == 200
         try:
             c.search(profile='entertainment')
         except PermissionError:

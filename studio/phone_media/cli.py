@@ -17,6 +17,7 @@ def main():
     search = commands.add_parser('search')
     search.add_argument('--query', default='')
     search.add_argument('--profile', choices=['personal', 'business'], default='personal')
+    commands.add_parser('similar')
     report = commands.add_parser('report')
     report.add_argument('--months', type=int, choices=[4, 5], default=5)
     protect = commands.add_parser('protect')
@@ -63,6 +64,10 @@ def main():
                   manifest['items'], set(args.allow_folder), manifest.get('scan_id'))}
     elif args.command == 'search':
         result = catalogue.search(args.query, args.profile)
+    elif args.command == 'similar':
+        from .analysis import similar_previews
+        result = {'pairs': similar_previews(catalogue.search(limit=300), catalogue),
+                  'note': 'Visual similarity of previews does not establish duplicate originals.'}
     elif args.command == 'report':
         result = catalogue.archive_report(months=args.months)
     elif args.command == 'protect':

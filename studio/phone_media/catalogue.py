@@ -86,6 +86,7 @@ class Catalogue:
                       evidence=CASE WHEN notes.revision != excluded.revision THEN NULL ELSE notes.evidence END,
                       tags=CASE WHEN notes.revision != excluded.revision THEN '' ELSE notes.tags END,
                       description=CASE WHEN notes.revision != excluded.revision THEN '' ELSE notes.description END,
+                      review=CASE WHEN notes.revision != excluded.revision THEN 'pending' ELSE notes.review END,
                       revision=excluded.revision
                 """, (device, volume, str(item['id']), str(item['revision'])))
                 db.execute('DELETE FROM frames WHERE device=? AND volume=? AND media_id=? AND revision!=?',
@@ -118,6 +119,33 @@ class Catalogue:
                              (int(protected), device, volume, str(media_id)))
             if not cur.rowcount:
                 raise KeyError(media_id)
+
+    def review_item(self, device, volume, media_id, revision, decision):
+        if decision not in ('keep', 'protect', 'unwanted', 'later'):
+            raise ValueError('Invalid decision')
+        with self.connect() as db:
+            asset = db.execute('''SELECT protected FROM assets WHERE device=? AND volume=?
+                AND media_id=? AND revision=? AND available=1''',
+                (device, volume, str(media_id), str(revision))).fetchone()
+            if asset is None:
+                raise ValueError('Asset changed or unavailable')
+            if asset['protected'] and decision == 'unwanted':
+                raise ValueError('Protected items cannot be marked unwanted')
+            if decision == 'protect':
+                db.execute('UPDATE assets SET protected=1 WHERE device=? AND volume=? AND media_id=?',
+                           (device, volume, str(media_id)))
+            else:
+                db.execute('''UPDATE notes SET review=? WHERE device=? AND volume=? AND media_id=? AND revision=?''',
+                           (decision, device, volume, str(media_id), str(revision)))
+
+    def set_description(self, device, volume, media_id, revision, description):
+        with self.connect() as db:
+            cur = db.execute('''UPDATE notes SET description=? WHERE device=? AND volume=? AND media_id=?
+                AND revision=? AND EXISTS (SELECT 1 FROM assets a WHERE a.device=notes.device AND
+                a.volume=notes.volume AND a.media_id=notes.media_id AND a.revision=notes.revision AND a.available=1)''',
+                (description[:10000], device, volume, str(media_id), str(revision)))
+            if not cur.rowcount:
+                raise ValueError('Asset changed or unavailable')
 
     def revoke_device(self, device):
         with self.connect() as db:
