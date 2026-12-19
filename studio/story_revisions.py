@@ -1,4 +1,5 @@
 """Immutable project story snapshots and explicitly approved scoped patches."""
+import hashlib
 import json
 import uuid
 from typing import Literal
@@ -47,6 +48,21 @@ class StoryPatch(BaseModel):
 class PatchDecision(BaseModel):
     decision: Literal['approved', 'rejected']
     notes: str = Field(default='', max_length=5000)
+    patch: StoryPatch | None = None
+
+    @model_validator(mode='after')
+    def require_patch_for_approval(self):
+        if self.decision == 'approved' and self.patch is None:
+            raise ValueError('Approval must include the exact patch being reviewed')
+        if self.decision == 'rejected' and self.patch is not None:
+            raise ValueError('A rejection does not take a patch')
+        return self
+
+
+def patch_fingerprint(project_id: str, patch: StoryPatch):
+    value = {'project_id': project_id, **patch.model_dump(exclude={'request_id'})}
+    encoded = json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def make_router(connect, lock):
@@ -65,6 +81,9 @@ def make_router(connect, lock):
         CREATE TABLE IF NOT EXISTS story_patch_requests (
             project_id TEXT NOT NULL, request_id TEXT NOT NULL, input TEXT NOT NULL,
             revision_id TEXT NOT NULL, PRIMARY KEY(project_id, request_id)
+        );
+        CREATE TABLE IF NOT EXISTS story_patch_authorizations (
+            proposal_id TEXT PRIMARY KEY, patch_sha256 TEXT NOT NULL
         );
         ''')
 
@@ -102,17 +121,32 @@ def make_router(connect, lock):
     @router.post('/projects/{project_id}/narrative-proposals/{proposal_id}/decision')
     def decide(project_id: str, proposal_id: str, body: PatchDecision):
         with lock, connect() as db:
-            proposal = db.execute('SELECT 1 FROM visual_review_records WHERE id=? AND project_id=? AND kind=?',
+            proposal = db.execute('SELECT content FROM visual_review_records WHERE id=? AND project_id=? AND kind=?',
                                   (proposal_id, project_id, 'proposal')).fetchone()
             if not proposal:
                 raise HTTPException(404, 'Proposal not found')
+            fingerprint = None
+            if body.patch:
+                contents = json.loads(proposal['content'])['proposal']
+                if body.patch.proposal_id != proposal_id or body.patch.parent_revision != contents['story_revision']:
+                    raise HTTPException(422, 'Patch must match the proposal and story revision')
+                allowed = set(contents['affected_beat_ids'] + contents['affected_shot_ids'] + contents['affected_line_ids'])
+                changes = [change.id for change in body.patch.changes]
+                if len(changes) != len(set(changes)) or any(item not in allowed for item in changes):
+                    raise HTTPException(422, 'Patch changes must be unique and within the proposal scope')
+                fingerprint = patch_fingerprint(project_id, body.patch)
             prior = db.execute('SELECT decision,notes FROM story_patch_decisions WHERE proposal_id=?', (proposal_id,)).fetchone()
             if prior:
-                if prior['decision'] != body.decision or prior['notes'] != body.notes:
+                authorization = db.execute('SELECT patch_sha256 FROM story_patch_authorizations WHERE proposal_id=?', (proposal_id,)).fetchone()
+                saved_fingerprint = authorization['patch_sha256'] if authorization else None
+                if prior['decision'] != body.decision or prior['notes'] != body.notes or fingerprint != saved_fingerprint:
                     raise HTTPException(409, 'Proposal already has a decision')
                 return {'proposal_id': proposal_id, 'existing': True}
             db.execute('INSERT INTO story_patch_decisions(proposal_id,decision,notes) VALUES (?,?,?)',
                        (proposal_id, body.decision, body.notes))
+            if fingerprint:
+                db.execute('INSERT INTO story_patch_authorizations(proposal_id,patch_sha256) VALUES (?,?)',
+                           (proposal_id, fingerprint))
         return {'proposal_id': proposal_id, 'existing': False}
 
     @router.post('/projects/{project_id}/story-patches')
@@ -150,6 +184,11 @@ def make_router(connect, lock):
                 raise HTTPException(409, 'The proposal was rejected')
             if needs_approval and (not decision or decision['decision'] != 'approved'):
                 raise HTTPException(409, 'Approve the proposal before changing locked story material')
+            if needs_approval:
+                authorization = db.execute('SELECT patch_sha256 FROM story_patch_authorizations WHERE proposal_id=?',
+                                           (body.proposal_id,)).fetchone()
+                if not authorization or authorization['patch_sha256'] != patch_fingerprint(project_id, body):
+                    raise HTTPException(409, 'Approve this exact patch before changing locked story material')
             for change in body.changes:
                 items[change.id]['text'] = change.text
             revision_id = str(uuid.uuid4())
