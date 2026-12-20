@@ -320,9 +320,13 @@ def make_router(content_root):
         def last_check_label(device):
             checked = remote_work.last_check(device)
             return time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(checked)) if checked else 'Not yet checked'
+        def request_counts(device):
+            counts = remote_work.counts(device)
+            return f"{counts['pending']} queued · {counts['completed']} completed recently · {counts['expired']} expired"
         paired_items = ''.join(
             f'<li><code>{html.escape(entry["device"])}</code> '
             f'<span>Last laptop request check: {last_check_label(entry["device"])}</span> '
+            f'<span>Requests: {request_counts(entry["device"])}</span> '
             f'<button type="button" data-request-scan="{html.escape(entry["device"], quote=True)}">Request Camera preview scan</button> '
             f'<button type="button" data-cancel-requests="{html.escape(entry["device"], quote=True)}">Cancel queued requests</button> '
             f'<button type="button" data-unpair="{html.escape(entry["device"], quote=True)}">Revoke laptop access</button></li>'

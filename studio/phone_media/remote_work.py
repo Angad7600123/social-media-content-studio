@@ -100,3 +100,12 @@ class RemoteWork:
         with closing(sqlite3.connect(self.path, timeout=10)) as db:
             row = db.execute('SELECT checked_at FROM device_checks WHERE device=?', (device,)).fetchone()
             return row[0] if row else None
+
+    def counts(self, device):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            row = db.execute('''SELECT
+                COALESCE(SUM(CASE WHEN completed=0 AND expires>=? THEN 1 ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN completed=1 THEN 1 ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN completed=0 AND expires<? THEN 1 ELSE 0 END),0)
+                FROM requests WHERE device=?''', (int(time.time()), int(time.time()), device)).fetchone()
+            return {'pending': row[0], 'completed': row[1], 'expired': row[2]}
