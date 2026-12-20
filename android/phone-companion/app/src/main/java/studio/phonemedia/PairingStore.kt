@@ -64,6 +64,7 @@ object PairedClient {
             connection.setFixedLengthStreamingMode(body.size)
             connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
             connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
+            connection.setRequestProperty("X-Phone-Media-Protocol", "2")
             connection.setRequestProperty("Content-Type", "application/json")
             connection.outputStream.use { it.write(body) }
             if (connection.responseCode != 200) error("Remote work request failed")
@@ -73,7 +74,7 @@ object PairedClient {
 
     fun pendingWork(context: Context): JSONObject? {
         val work = workRequest(context, "/work", "{}".toByteArray()).optJSONObject("work") ?: return null
-        if (work.optString("action") !in setOf("scan_camera", "preview_item")) error("Unsupported remote action")
+        if (work.optString("action") !in setOf("scan_camera", "scan_all", "preview_item")) error("Unsupported remote action")
         val id = work.getString("id")
         require(id.matches(Regex("[a-f0-9-]{36}")))
         return work
@@ -106,6 +107,7 @@ object PairedClient {
             connection.setFixedLengthStreamingMode(file.length())
             connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
             connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
+            connection.setRequestProperty("X-Phone-Media-Protocol", "2")
             if (workId != null) {
                 require(workId.matches(Regex("[a-f0-9-]{36}")))
                 connection.setRequestProperty("X-Work-Id", workId)

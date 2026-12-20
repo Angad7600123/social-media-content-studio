@@ -108,6 +108,9 @@ def make_router(content_root):
     class Device(BaseModel):
         device: str = Field(min_length=1, max_length=200)
 
+    class FolderScan(Device):
+        folders: list[str] = Field(min_length=1, max_length=5)
+
     class AutoStart(BaseModel):
         enabled: bool
         address: str | None = Field(default=None, max_length=15)
@@ -191,6 +194,21 @@ def make_router(content_root):
             RemoteWork(root).enqueue_preview(body.device, body.media_id, body.revision, item['size'])
         except ValueError:
             raise HTTPException(409, 'Item changed, unavailable, or request limit reached') from None
+        return {'queued': True}
+
+    @router.post('/phone-media/request-all-folders')
+    def request_all_folders(body: FolderScan, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from .paired_receiver import PairedStore
+        from .remote_work import RemoteWork
+        if not any(entry['device'] == body.device for entry in PairedStore(root).devices()):
+            raise HTTPException(404, 'Paired device unavailable')
+        try:
+            RemoteWork(root).enqueue_scan(body.device, scope='all', folders=body.folders)
+        except ValueError:
+            raise HTTPException(400, 'Invalid device or request limit reached') from None
         return {'queued': True}
 
     @router.post('/phone-media/cancel-requests')
@@ -330,6 +348,12 @@ def make_router(content_root):
             f'<span>Last laptop request check: {last_check_label(entry["device"])}</span> '
             f'<span>Requests: {request_counts(entry["device"])}</span> '
             f'<button type="button" data-request-scan="{html.escape(entry["device"], quote=True)}">Request Camera preview scan</button> '
+            '<p>Select folders for a new preview scan (all excluded initially): ' +
+            ''.join(f'<label><input type="checkbox" data-scan-folder="{folder}"> {folder}</label> '
+                    for folder in ('Camera', 'Screenshots', 'Downloads', 'Messaging', 'Other')) +
+            '</p><p>Other can include private albums. Only media visible in Android\'s primary MediaStore is included; '
+            'this new scan has not yet been verified on the phone.</p>' +
+            f'<button type="button" data-request-all="{html.escape(entry["device"], quote=True)}">Request selected-folder preview scan</button> '
             f'<button type="button" data-cancel-requests="{html.escape(entry["device"], quote=True)}">Cancel queued requests</button> '
             f'<button type="button" data-unpair="{html.escape(entry["device"], quote=True)}">Revoke laptop access</button></li>'
             for entry in paired_devices)
@@ -489,6 +513,15 @@ def make_router(content_root):
                         headers:{'Content-Type':'application/json','X-Phone-Token':token},
                         body:JSON.stringify({device:b.dataset.requestScan})});
                     b.textContent=response.ok ? 'Scan requested' : 'Could not request scan';
+                }));
+                document.querySelectorAll('button[data-request-all]').forEach(b => b.addEventListener('click', async () => {
+                    const folders=Array.from(b.closest('li').querySelectorAll('input[data-scan-folder]:checked'), x=>x.dataset.scanFolder);
+                    if (!folders.length) { alert('Choose at least one folder category.'); return; }
+                    if (!confirm(`Request previews and metadata from these categories: ${folders.join(', ')}? Other may include private albums. Previews are stored temporarily on the laptop; originals are not copied or deleted. The updated phone app must be charging on unmetered Wi-Fi. The request expires after one hour and this feature is not yet verified on the phone.`)) return;
+                    const response=await fetch('/phone-media/request-all-folders', {method:'POST',
+                        headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                        body:JSON.stringify({device:b.dataset.requestAll,folders})});
+                    b.textContent=response.ok ? 'Selected-folder scan requested' : 'Could not request scan; cancel any existing folder scan first';
                 }));
                 document.querySelectorAll('button[data-cancel-requests]').forEach(b => b.addEventListener('click', async () => {
                     const response=await fetch('/phone-media/cancel-requests', {method:'POST',

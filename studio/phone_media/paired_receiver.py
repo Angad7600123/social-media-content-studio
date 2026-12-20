@@ -185,7 +185,8 @@ def serve(address, port, content_root, stop_file=None):
             if self.path == '/work':
                 try:
                     with transfer_lock:
-                        pending = store.import_if_authorized(device, token, lambda: work.pending(device))
+                        pending = store.import_if_authorized(device, token,
+                            lambda: work.pending(device, supports_all=self.headers.get('X-Phone-Media-Protocol') == '2'))
                     self.answer(200, {'work': pending})
                 except Exception:
                     self.send_error(403)
@@ -240,7 +241,7 @@ def serve(address, port, content_root, stop_file=None):
                 if work_id and not re.fullmatch(r'[a-f0-9-]{36}', work_id):
                     raise ValueError('Invalid work request')
                 if work_id:
-                    requested_work = work.pending(device)
+                    requested_work = work.pending(device, supports_all=self.headers.get('X-Phone-Media-Protocol') == '2')
                     if not requested_work or requested_work['id'] != work_id:
                         raise ValueError('Work request expired or unavailable')
                 length = int(self.headers.get('Content-Length', '-1'))
@@ -281,14 +282,18 @@ def serve(address, port, content_root, stop_file=None):
                                         or str(items[0].get('revision')) != requested_work['revision']
                                         or items[0].get('size') != requested_work['size']):
                                     raise ValueError('Requested item changed')
-                            elif (requested_work['action'] != 'scan_camera' or len(items) > 50
-                                  or any(item.get('folder') != 'Camera' for item in items)):
+                            elif (len(items) > 50 or not items or
+                                  (requested_work['action'] == 'scan_camera' and
+                                   any(item.get('folder') != 'Camera' for item in items)) or
+                                  (requested_work['action'] == 'scan_all' and
+                                   any(item.get('folder') not in requested_work['folders'] for item in items)) or
+                                  requested_work['action'] not in ('scan_camera', 'scan_all')):
                                 raise ValueError('Requested Camera scope changed')
                     with transfer_lock:
                         if not store.authorized(device, token) or (stop_file and Path(stop_file).exists()):
                             raise ValueError('Pairing revoked')
                         if work_id:
-                            current_work = work.pending(device)
+                            current_work = work.pending(device, supports_all=self.headers.get('X-Phone-Media-Protocol') == '2')
                             if not current_work or current_work != requested_work:
                                 raise ValueError('Work request expired or changed')
                         result = store.import_if_authorized(device, token,

@@ -27,6 +27,17 @@ object CameraScanner {
     data class Checkpoint(val version: String, val stamps: List<ScanStamp>)
     data class Scope(val ids: Map<String, Long>, val complete: Boolean)
     private val checkpointLock = Any()
+    val allowedFolders = setOf("Camera", "Screenshots", "Downloads", "Messaging", "Other")
+    fun folderForPath(path: String): String {
+        val relative = path.trim('/').lowercase()
+        return when {
+            relative == "dcim/camera" -> "Camera"
+            relative.split('/').any { it == "screenshots" } -> "Screenshots"
+            relative.split('/').any { it == "download" || it == "downloads" } -> "Downloads"
+            relative.split('/').any { it.contains("whatsapp") || it == "telegram" } -> "Messaging"
+            else -> "Other"
+        }
+    }
     fun deviceId(context: Context): String {
         val preferences = context.getSharedPreferences("phone_media", Context.MODE_PRIVATE)
         return preferences.getString("device_id", null) ?: UUID.randomUUID().toString().also {
@@ -42,14 +53,18 @@ object CameraScanner {
         return context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun cameraSelection(): String {
-        var selection = "(${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?) AND ${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.IS_PENDING}=0"
+    private fun cameraSelection(allFolders: Boolean = false): String {
+        var selection = "(${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?) AND ${MediaStore.MediaColumns.IS_PENDING}=0"
+        if (!allFolders) selection += " AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?"
         if (Build.VERSION.SDK_INT >= 30) selection += " AND ${MediaStore.MediaColumns.IS_TRASHED}=0"
         return selection
     }
 
-    private fun cameraArgs(): Array<String> = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
-        MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(), "DCIM/Camera/")
+    private fun cameraArgs(allFolders: Boolean = false): Array<String> {
+        val types = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+            MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
+        return if (allFolders) types else types + "DCIM/Camera/"
+    }
 
     fun findRequestedPreview(context: Context, assetId: String, revision: String, size: Long): Uri? {
         require(assetId.matches(Regex("[a-f0-9]{64}")) && revision.isNotEmpty() && revision.length <= 200 && size in 1..2_000_000_000L)
@@ -69,6 +84,12 @@ object CameraScanner {
             }
             null
         }
+    }
+
+    fun currentlyInFolders(context: Context, uri: Uri, folders: Set<String>): Boolean {
+        return context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use {
+            if (!it.moveToFirst() || it.isNull(0)) false else folderForPath(it.getString(0)) in folders
+        } ?: false
     }
 
     fun scope(context: Context): Scope {
@@ -97,23 +118,26 @@ object CameraScanner {
         }
     }
 
-    fun find(context: Context): Pair<List<Uri>, Checkpoint?> {
+    fun find(context: Context, allFolders: Boolean = false, folders: Set<String> = emptySet()): Pair<List<Uri>, Checkpoint?> {
+        if (allFolders) require(folders.isNotEmpty() && folders.all { it in allowedFolders })
         val version = MediaStore.getVersion(context)
         val processed = synchronized(checkpointLock) { ScanIndex(context).use { it.snapshot(version) } }
         val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val projection = mutableListOf(MediaStore.Files.FileColumns._ID, MediaStore.MediaColumns.DATE_MODIFIED,
-                                       MediaStore.MediaColumns.SIZE)
+                                       MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.RELATIVE_PATH)
         if (Build.VERSION.SDK_INT >= 30) projection.add(MediaStore.MediaColumns.GENERATION_MODIFIED)
         val sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC, ${MediaStore.Files.FileColumns._ID} DESC"
         val items = mutableListOf<Uri>()
         val stamps = mutableListOf<ScanStamp>()
-        context.contentResolver.query(collection, projection.toTypedArray(), cameraSelection(), cameraArgs(), sort)?.use { cursor ->
+        context.contentResolver.query(collection, projection.toTypedArray(), cameraSelection(allFolders), cameraArgs(allFolders), sort)?.use { cursor ->
             val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
             val timeColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
             val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+            val pathColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
             val generationColumn = if (Build.VERSION.SDK_INT >= 30)
                 cursor.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED) else -1
             while (cursor.moveToNext() && items.size < 50) {
+                if (allFolders && (cursor.isNull(pathColumn) || folderForPath(cursor.getString(pathColumn)) !in folders)) continue
                 val id = cursor.getLong(idColumn)
                 val modified = cursor.getLong(timeColumn)
                 val generation = if (generationColumn >= 0 && !cursor.isNull(generationColumn)) cursor.getLong(generationColumn) else -1
@@ -218,23 +242,30 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
                 note("Requested item preview synced.")
                 return Result.success()
             }
-            val scope = CameraScanner.scope(applicationContext)
-            if (isStopped) return Result.failure()
-            val refresh = PairedClient.reconcile(applicationContext, scope.ids.keys, scope.complete)
-            ScanIndex(applicationContext).use { index ->
-                index.unmark(refresh.mapNotNull { scope.ids[it] })
+            val allFolders = remoteId != null && inputData.getString("remote_action") == "scan_all"
+            val folders = if (allFolders) inputData.getStringArray("remote_folders")?.toSet() ?: emptySet() else emptySet()
+            if (allFolders && (folders.isEmpty() || folders.any { it !in CameraScanner.allowedFolders })) return Result.failure()
+            if (!allFolders) {
+                val scope = CameraScanner.scope(applicationContext)
+                if (isStopped) return Result.failure()
+                val refresh = PairedClient.reconcile(applicationContext, scope.ids.keys, scope.complete)
+                ScanIndex(applicationContext).use { index ->
+                    index.unmark(refresh.mapNotNull { scope.ids[it] })
+                }
+                applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
+                    .putBoolean("camera_scope_complete", scope.complete).apply()
             }
-            applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
-                .putBoolean("camera_scope_complete", scope.complete).apply()
             if (!CameraScanner.hasAccess(applicationContext)) { note("Camera access is unavailable. Choose access in the app."); return if (remoteId == null) Result.success() else Result.retry() }
-            val (items, checkpoint) = CameraScanner.find(applicationContext)
+            val (items, checkpoint) = CameraScanner.find(applicationContext, allFolders, folders)
             if (items.isEmpty() || checkpoint == null) {
                 if (remoteId != null) PairedClient.completeScan(applicationContext, remoteId)
-                note("No new permitted Camera items found."); return Result.success()
+                note(if (allFolders) "No new permitted gallery items found." else "No new permitted Camera items found."); return Result.success()
             }
             val writer = PreviewBundleWriter(applicationContext, CameraScanner.deviceId(applicationContext))
-            temp.outputStream().use { writer.createBundle(it, items) { isStopped } }
+            temp.outputStream().use { writer.createBundle(it, items, if (allFolders) folders else null) { isStopped } }
             if (isStopped) return Result.failure()
+            if (allFolders && items.any { !CameraScanner.currentlyInFolders(applicationContext, it, folders) ||
+                    MediaIdentity.revision(applicationContext, it) != writer.selectedRevisions[it] }) return Result.retry()
             if (remoteId != null && PairedClient.pendingWork(applicationContext)?.optString("id") != remoteId) return Result.success()
             PairedClient.send(applicationContext, temp, remoteId) { isStopped }
             if (isStopped) return Result.failure()
@@ -242,12 +273,12 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
             applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
                 .putInt("camera_pending_count", 0)
                 .putLong("camera_last_sync_ms", System.currentTimeMillis()).apply()
-            if (remoteId != null && CameraScanner.find(applicationContext).first.isNotEmpty()) {
-                note("Camera preview batch synced; more items are pending.")
+            if (remoteId != null && CameraScanner.find(applicationContext, allFolders, folders).first.isNotEmpty()) {
+                note(if (allFolders) "Gallery preview batch synced; more items are pending." else "Camera preview batch synced; more items are pending.")
                 return Result.retry()
             }
             if (remoteId != null) PairedClient.completeScan(applicationContext, remoteId)
-            note("Camera background previews synced.")
+            note(if (allFolders) "Gallery preview request completed." else "Camera background previews synced.")
             Result.success()
         } catch (e: Exception) {
             note("Background sync could not finish. Check the laptop receiver and Wi-Fi; Android will retry.")
@@ -269,6 +300,12 @@ class RemotePollWorker(context: Context, params: WorkerParameters) : Worker(cont
             input.putString("remote_asset_id", work.getString("asset_id"))
                 .putString("remote_revision", work.getString("revision"))
                 .putLong("remote_size", work.getLong("size"))
+        } else if (action == "scan_all") {
+            val values = work.getJSONArray("folders")
+            require(values.length() in 1..CameraScanner.allowedFolders.size)
+            val folders = (0 until values.length()).map { values.getString(it) }
+            require(folders.toSet().size == folders.size && folders.all { it in CameraScanner.allowedFolders })
+            input.putStringArray("remote_folders", folders.toTypedArray())
         }
         val constraints = Constraints.Builder().setRequiresCharging(true)
             .setRequiredNetworkType(NetworkType.UNMETERED).build()

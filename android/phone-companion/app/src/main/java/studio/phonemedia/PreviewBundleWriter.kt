@@ -24,7 +24,8 @@ class PreviewBundleWriter(private val context: Context, private val deviceId: St
     val selectedRevisions = mutableMapOf<Uri, String>()
     private val contentResolver get() = context.contentResolver
 
-    fun createBundle(output: OutputStream, inputs: List<Uri>, stopped: () -> Boolean = { false }) {
+    fun createBundle(output: OutputStream, inputs: List<Uri>, allowedFolders: Set<String>? = null,
+                     stopped: () -> Boolean = { false }) {
         require(inputs.isNotEmpty() && inputs.size <= 50)
         val frameBudget = (4000 / inputs.size).coerceIn(2, 120)
         val limited = object : FilterOutputStream(output) {
@@ -68,19 +69,13 @@ class PreviewBundleWriter(private val context: Context, private val deviceId: St
                         if (generationColumn >= 0 && !it.isNull(generationColumn)) generation = it.getLong(generationColumn)
                         if (takenColumn >= 0 && !it.isNull(takenColumn)) taken = it.getLong(takenColumn)
                         if (pathColumn >= 0 && !it.isNull(pathColumn)) {
-                            val relative = (it.getString(pathColumn) ?: "").trim('/').lowercase()
-                            folder = when {
-                                relative == "dcim/camera" -> "Camera"
-                                relative.split('/').any { it == "screenshots" } -> "Screenshots"
-                                relative.split('/').any { it == "download" || it == "downloads" } -> "Downloads"
-                                relative.split('/').any { it.contains("whatsapp") || it == "telegram" } -> "Messaging"
-                                else -> "Other"
-                            }
+                            folder = CameraScanner.folderForPath(it.getString(pathColumn) ?: "")
                         }
                     }
                 }
                 val identity = MediaIdentity.resolve(context, uri)
                 if (folder == "Camera" && !identity.primary) folder = "Selected"
+                if (allowedFolders != null) check(folder in allowedFolders)
                 val assetId = identity.assetId
                 val revision = generation?.let { "g$it-$size" }
                     ?: modified?.let { "$it-$size" } ?: UUID.randomUUID().toString()
