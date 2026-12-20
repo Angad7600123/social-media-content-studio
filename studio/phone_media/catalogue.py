@@ -215,10 +215,11 @@ class Catalogue:
 
     def frames(self, device, volume, media_id):
         with self.connect() as db:
-            return [dict(row) for row in db.execute('''SELECT f.sample_time,f.path FROM frames f
+            rows = [dict(row) for row in db.execute('''SELECT f.sample_time,f.path FROM frames f
                 JOIN assets a ON f.device=a.device AND f.volume=a.volume AND f.media_id=a.media_id
                 AND f.revision=a.revision WHERE a.available=1 AND f.device=? AND f.volume=?
                 AND f.media_id=? ORDER BY f.sample_time''', (device, volume, str(media_id)))]
+        return [row for row in rows if not Path(row['path']).is_symlink() and Path(row['path']).is_file()]
 
     def asset_revision(self, device, volume, media_id, revision):
         with self.connect() as db:

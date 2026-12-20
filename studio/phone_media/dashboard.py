@@ -258,6 +258,8 @@ def make_router(content_root):
                                           f"{html.escape(frame_query, quote=True)}' alt='Sampled frame'>"
                                           f"<figcaption>Requested at {frame['sample_time']:.1f}s</figcaption></figure>")
                     preview += '<details><summary>Sampled frames</summary><p>Samples may miss moments between frames.</p>' + ''.join(all_frames) + '</details>'
+            else:
+                preview = '<p>Preview unavailable or expired. You can request this item’s preview from the phone.</p>'
             attributes = ' '.join(f'data-{key}="{html.escape(str(item[key]), quote=True)}"'
                                   for key in ('device', 'volume', 'media_id', 'revision'))
             buttons = ''.join(f'<button type="button" data-decision="{decision}">{label}</button> '
@@ -855,7 +857,8 @@ def make_router(content_root):
     @router.get('/phone-media/ai-groups', response_class=HTMLResponse)
     def ai_groups(category: str = 'document', offset: int = 0):
         from .classifications import Classifications, LABELS
-        categories = Classifications(Catalogue(root / 'Metadata' / 'catalogue.sqlite'))
+        catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        categories = Classifications(catalogue)
         try:
             items = categories.items(category, offset)
         except ValueError:
@@ -867,7 +870,11 @@ def make_router(content_root):
         for item in items[:100]:
             query = urlencode({key: item[key] for key in ('device', 'volume', 'media_id', 'sample_time')})
             search = urlencode({'q': item['name']})
-            rows.append(f"<li><img loading='lazy' width='180' src='/phone-media/frame?{html.escape(query, quote=True)}' alt='Sampled preview'>"
+            has_frame = any(frame['sample_time'] == item['sample_time'] for frame in
+                            catalogue.frames(item['device'], item['volume'], item['media_id']))
+            preview = (f"<img loading='lazy' width='180' src='/phone-media/frame?{html.escape(query, quote=True)}' alt='Sampled preview'>"
+                       if has_frame else 'Analysed preview unavailable or expired; open the item to request it again.')
+            rows.append(f"<li>{preview}"
                         f"<br><a href='/phone-media?{html.escape(search, quote=True)}'>{html.escape(item['name'])}</a> · "
                         f"{html.escape(item['folder'])}</li>")
         navigation = ''
@@ -1034,13 +1041,16 @@ def make_router(content_root):
         try:
             from .classifications import Classifications
             from .analysis import classify_preview
-            categories = Classifications(Catalogue(root / 'Metadata' / 'catalogue.sqlite'))
+            catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+            categories = Classifications(catalogue)
             offset = 0
             while True:
                 frames = categories.candidates(limit=500, offset=offset)
                 for frame in frames:
-                    if not Path(frame['path']).is_file():
+                    available = catalogue.frames(frame['device'], frame['volume'], frame['media_id'])
+                    if not available:
                         continue
+                    frame.update(available[0])
                     try:
                         category = classify_preview(frame['path'], root / '.Temporary' / 'Previews')
                         categories.save(frame, category)
@@ -1068,8 +1078,10 @@ def make_router(content_root):
             while True:
                 frames = catalogue.undescribed_previews('qwen3-vl:4b-instruct', limit=500, offset=offset)
                 for frame in frames:
-                    if not Path(frame['path']).is_file():
+                    available = catalogue.frames(frame['device'], frame['volume'], frame['media_id'])
+                    if not available:
                         continue
+                    frame.update(available[0])
                     try:
                         result = describe_preview(frame['path'], root / '.Temporary' / 'Previews')
                         description = result['description'].strip()
