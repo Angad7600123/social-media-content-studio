@@ -37,6 +37,8 @@ Capture dates are included when the provider exposes them. Unknown dates are hel
 
 To expose the preliminary page, set `STUDIO_PHONE_MEDIA_ENABLED=1` in the environment before starting the local worker and visit `http://127.0.0.1:8765/phone-media`. The page imports preview bundles from the content folder, records review and backup checks, and can request a description from the local model. The existing launcher needs a restart to load changed code. Leave the worker on loopback. Do not enable this on a public network.
 
+The dashboard can group already-cached previews locally into tentative document, screen, scene, other, and uncertain categories. Start or stop the run on the page; it continues only while the page remains open, skips the same item revision and model, and makes no phone requests. Classification uses one sampled frame, so it can miss other content in a video. It does not determine importance, transcribe text, or change review decisions. Results are included in future metadata backups. Review images and documents yourself before any cleanup.
+
 The preliminary `stage-original` CLI requires a known SHA-256 and stages a local file. Matching hashes verify the bytes supplied to the staging operation, and do not prove that Android supplied an unmodified original. The isolated workflow below accepts files linked to a verified transfer record.
 
 For selected phone footage, the optional isolated worker uses a separate database and allows local editing routes only. It does not expose cloud generation, external planning or entertainment routes. Start it in a separate terminal with `.\studio\phone_media\start-private.ps1`. It uses the configured content root and binds to loopback on port 8767.

@@ -11,6 +11,7 @@ from pathlib import Path
 
 DATABASES = {
     'catalogue.sqlite': 'Metadata/catalogue.sqlite',
+    'local-categories.sqlite': 'Metadata/local-categories.sqlite',
     'private-studio.sqlite': 'Metadata/PrivateStudio/studio.sqlite',
     'paired-devices.sqlite': 'Metadata/Pairing/devices.sqlite',
 }

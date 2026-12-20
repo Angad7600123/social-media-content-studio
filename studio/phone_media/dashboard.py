@@ -373,7 +373,13 @@ def make_router(content_root):
                 "<p>AI descriptions cover sampled previews only; they do not assess the entire video or decide what to delete. "
                 "They are remembered for each item revision. Only already available previews are analysed.</p>"
                 "<button type='button' id='describe-batch'>Describe up to 5 available previews locally</button> "
-                "<span id='describe-batch-message'></span>"
+                "<span id='describe-batch-message'></span><br>"
+                "<button type='button' id='classify-batch'>Group available previews by content type</button> "
+                "<button type='button' id='classify-stop' disabled>Stop grouping</button> "
+                "<span id='classify-batch-message'></span> "
+                "<a href='/phone-media/ai-groups'>Review AI groups</a>"
+                "<p>Grouping continues while this page stays open. Stop finishes the current preview; "
+                "already grouped revisions are skipped on the next run. It does not request new phone media.</p>"
                 "<p>Selected previews. Availability does not confirm the phone is connected. "
                 "Marking an item unwanted records your choice and does not remove it.</p>"
                 "<p>Permission changes are reflected after the next successful automatic paired Camera sync. "
@@ -426,7 +432,30 @@ def make_router(content_root):
                 f"<form><label>Archive age in months <input type='number' name='months' min='4' max='120' value='{months}'></label> "
                 "<button>Update storage review</button></form><p><a href='/'>Back to Studio</a></p>"
                 f"<script>const token='{csrf}';"
-                """document.getElementById('describe-batch').addEventListener('click', async (event) => {
+                """let grouping=false;
+                document.getElementById('classify-stop').addEventListener('click', () => {
+                    grouping=false;
+                    document.getElementById('classify-batch-message').textContent=' Stopping after current preview…';
+                });
+                document.getElementById('classify-batch').addEventListener('click', async (event) => {
+                    const button=event.currentTarget, stop=document.getElementById('classify-stop'),
+                          message=document.getElementById('classify-batch-message');
+                    button.disabled=true; stop.disabled=false; grouping=true;
+                    let done=0;
+                    try {
+                        while (grouping) {
+                            message.textContent=` Grouping locally (${done} complete)…`;
+                            const response=await fetch('/phone-media/classify-next', {method:'POST',
+                                headers:{'X-Phone-Token':token}});
+                            if (!response.ok) { message.textContent=` Saved ${done}; local analysis unavailable.`; return; }
+                            if (!(await response.json()).saved) break;
+                            done++;
+                        }
+                        message.textContent=` Grouped ${done} preview(s).`;
+                    } catch (_) { message.textContent=` Saved ${done}; connection interrupted.`; }
+                    finally { grouping=false; button.disabled=false; stop.disabled=true; }
+                });
+                document.getElementById('describe-batch').addEventListener('click', async (event) => {
                     const button=event.currentTarget, message=document.getElementById('describe-batch-message');
                     button.disabled=true;
                     let done=0;
@@ -790,6 +819,37 @@ def make_router(content_root):
                 "<a href='/phone-media/candidates?profile=business'>Business</a> · "
                 "<a href='/phone-media'>Back to Phone Media</a></p>")
 
+    @router.get('/phone-media/ai-groups', response_class=HTMLResponse)
+    def ai_groups(category: str = 'document', offset: int = 0):
+        from .classifications import Classifications, LABELS
+        categories = Classifications(Catalogue(root / 'Metadata' / 'catalogue.sqlite'))
+        try:
+            items = categories.items(category, offset)
+        except ValueError:
+            raise HTTPException(400, 'Invalid review selection') from None
+        counts = categories.groups()
+        links = ' · '.join(f"<a href='/phone-media/ai-groups?category={label}'>{label.title()} ({counts.get(label, 0)})</a>"
+                           for label in LABELS)
+        rows = []
+        for item in items[:100]:
+            query = urlencode({key: item[key] for key in ('device', 'volume', 'media_id', 'sample_time')})
+            search = urlencode({'q': item['name']})
+            rows.append(f"<li><img loading='lazy' width='180' src='/phone-media/frame?{html.escape(query, quote=True)}' alt='Sampled preview'>"
+                        f"<br><a href='/phone-media?{html.escape(search, quote=True)}'>{html.escape(item['name'])}</a> · "
+                        f"{html.escape(item['folder'])}</li>")
+        navigation = ''
+        if offset:
+            navigation += f"<a href='/phone-media/ai-groups?category={category}&amp;offset={max(0, offset-100)}'>Previous</a> · "
+        if len(items) > 100:
+            navigation += f"<a href='/phone-media/ai-groups?category={category}&amp;offset={offset+100}'>Next</a> · "
+        return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>AI content groups</title><h1>AI content groups</h1>"
+                "<p>These are tentative content types from one sampled frame per item. "
+                "Videos may contain other content. Documents and screenshots may be important. "
+                "No value or deletion decision is made.</p><p>" + links + '</p><ul>' +
+                (''.join(rows) or '<li>No items in this group yet.</li>') + '</ul><p>' + navigation +
+                "<a href='/phone-media'>Back to Phone Media</a></p>")
+
     @router.get('/phone-media/review-suggestions', response_class=HTMLResponse)
     def review_suggestions(offset: int = 0, folder: str = ''):
         from .analysis import review_suggestions as suggest
@@ -930,6 +990,36 @@ def make_router(content_root):
                                  root / '.Temporary' / 'Previews')
         except (OSError, ValueError, KeyError):
             raise HTTPException(400, 'Invalid preview bundle') from None
+
+    @router.post('/phone-media/classify-next')
+    def classify_next(request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        if not batch_lock.acquire(blocking=False):
+            raise HTTPException(409, 'Local batch already running')
+        try:
+            from .classifications import Classifications
+            from .analysis import classify_preview
+            categories = Classifications(Catalogue(root / 'Metadata' / 'catalogue.sqlite'))
+            offset = 0
+            while True:
+                frames = categories.candidates(limit=500, offset=offset)
+                for frame in frames:
+                    if not Path(frame['path']).is_file():
+                        continue
+                    try:
+                        category = classify_preview(frame['path'], root / '.Temporary' / 'Previews')
+                        categories.save(frame, category)
+                        return {'saved': True}
+                    except (OSError, ValueError, RuntimeError):
+                        raise HTTPException(503, 'Local classification unavailable') from None
+                if len(frames) < 500:
+                    break
+                offset += len(frames)
+            return {'saved': False}
+        finally:
+            batch_lock.release()
 
     @router.post('/phone-media/describe-next')
     def describe_next(request: Request):
