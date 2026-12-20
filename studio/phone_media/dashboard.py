@@ -29,6 +29,8 @@ def make_router(content_root):
     session_lock = threading.Lock()
     session_process = None
     session_stop = None
+    apk_lock = threading.Lock()
+    apk_process = None
     editor_lock = threading.Lock()
     editor_process = None
 
@@ -109,6 +111,99 @@ def make_router(content_root):
         enabled: bool
         address: str | None = Field(default=None, max_length=15)
 
+    class ApkShare(BaseModel):
+        address: str = Field(min_length=7, max_length=15)
+
+    @router.post('/phone-media/share-apk')
+    def share_apk(body: ApkShare, request: Request, response: Response):
+        nonlocal apk_process
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from ipaddress import ip_address, ip_network
+        try:
+            address = validate_receiver_address(body.address)
+            if ip_address(address) not in ip_network('100.64.0.0/10'):
+                raise ValueError('Tailscale address required')
+            apk = Path(__file__).resolve().parents[2] / 'android' / 'phone-companion' / 'app' / 'build' / 'outputs' / 'apk' / 'debug' / 'app-debug.apk'
+            if not apk.is_file():
+                raise ValueError('Build the companion APK first')
+        except ValueError:
+            raise HTTPException(400, 'Invalid Tailscale address or missing APK') from None
+        with apk_lock:
+            if apk_process and apk_process.poll() is None:
+                raise HTTPException(409, 'A download link is already active')
+            try:
+                process = subprocess.Popen([sys.executable, '-B', '-m', 'studio.phone_media.apk_delivery',
+                    '--address', address, '--apk', str(apk)], cwd=str(Path(__file__).resolve().parents[2]),
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                apk_process = process
+                output = queue.Queue()
+                threading.Thread(target=lambda: output.put(process.stdout.readline().strip()), daemon=True).start()
+                url = output.get(timeout=15)
+                if not url.startswith('http://' + address + ':'):
+                    raise ValueError('Download service unavailable')
+                import cv2
+                qr = cv2.QRCodeEncoder_create().encode(url)
+                qr = cv2.copyMakeBorder(qr, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+                qr = cv2.resize(qr, None, fx=5, fy=5, interpolation=cv2.INTER_NEAREST)
+                ok, encoded = cv2.imencode('.png', qr)
+                if not ok:
+                    raise ValueError('QR unavailable')
+                response.headers['Cache-Control'] = 'no-store'
+                return {'qr': 'data:image/png;base64,' + base64.b64encode(encoded).decode('ascii')}
+            except (OSError, ValueError, queue.Empty):
+                if apk_process and apk_process.poll() is None:
+                    apk_process.terminate()
+                apk_process = None
+                raise HTTPException(503, 'Download service unavailable') from None
+
+    @router.post('/phone-media/request-scan')
+    def request_scan(body: Device, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from .paired_receiver import PairedStore
+        from .remote_work import RemoteWork
+        store = PairedStore(root)
+        if not any(entry['device'] == body.device for entry in store.devices()):
+            raise HTTPException(404, 'Paired device unavailable')
+        try:
+            RemoteWork(root).enqueue_scan(body.device)
+        except ValueError:
+            raise HTTPException(400, 'Invalid device') from None
+        return {'queued': True}
+
+    @router.post('/phone-media/request-preview')
+    def request_preview(body: Analyse, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from .paired_receiver import PairedStore
+        from .remote_work import RemoteWork
+        if not any(entry['device'] == body.device for entry in PairedStore(root).devices()):
+            raise HTTPException(404, 'Paired device unavailable')
+        try:
+            item = Catalogue(root / 'Metadata' / 'catalogue.sqlite').asset_revision(
+                body.device, body.volume, body.media_id, body.revision)
+            RemoteWork(root).enqueue_preview(body.device, body.media_id, body.revision, item['size'])
+        except ValueError:
+            raise HTTPException(409, 'Item changed, unavailable, or request limit reached') from None
+        return {'queued': True}
+
+    @router.post('/phone-media/cancel-requests')
+    def cancel_requests(body: Device, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from .paired_receiver import PairedStore
+        from .remote_work import RemoteWork
+        if not any(entry['device'] == body.device for entry in PairedStore(root).devices()):
+            raise HTTPException(404, 'Paired device unavailable')
+        RemoteWork(root).cancel_pending(body.device)
+        return {'cancelled': True}
+
     @router.get('/phone-media', response_class=HTMLResponse)
     def index(q: str = '', months: int = 5, profile: str = 'personal', usage: str = '', page: int = 0):
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
@@ -160,6 +255,7 @@ def make_router(content_root):
                         '<button type="button" data-skip="personal">Skip for personal</button> '
                         '<button type="button" data-skip="business">Skip for business</button> ')
             buttons += '<button type="button" data-receive="1">Receive this original</button> '
+            buttons += '<button type="button" data-request-preview="1">Request preview from phone</button> '
             buttons += '<button type="button" data-prepare="1">Prepare for private edit</button> '
             if item['studio_media_id'] or item['photo_path']:
                 buttons += '<button type="button" data-clean-stage="1">Clear verified staging copy</button> '
@@ -218,9 +314,17 @@ def make_router(content_root):
              "incomplete because more than 20,000 items were visible") + "</li>"
             for entry in scope_status)
         from .paired_receiver import PairedStore
+        from .remote_work import RemoteWork
         paired_devices = PairedStore(root).devices()
+        remote_work = RemoteWork(root)
+        def last_check_label(device):
+            checked = remote_work.last_check(device)
+            return time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(checked)) if checked else 'Not yet checked'
         paired_items = ''.join(
             f'<li><code>{html.escape(entry["device"])}</code> '
+            f'<span>Last laptop request check: {last_check_label(entry["device"])}</span> '
+            f'<button type="button" data-request-scan="{html.escape(entry["device"], quote=True)}">Request Camera preview scan</button> '
+            f'<button type="button" data-cancel-requests="{html.escape(entry["device"], quote=True)}">Cancel queued requests</button> '
             f'<button type="button" data-unpair="{html.escape(entry["device"], quote=True)}">Revoke laptop access</button></li>'
             for entry in paired_devices)
         held = sum(i['size'] for i in report['items'] if i['reason'] in
@@ -275,6 +379,8 @@ def make_router(content_root):
                 "<button type='button' id='start-paired'>Start paired receiver</button>"
                 "<button type='button' id='stop-session'>Stop connection</button><pre id='session-info'></pre>"
                 "<img id='session-qr' alt='Connection QR code' width='240' hidden>"
+                "<p><button type='button' id='share-apk'>Share app update over Tailscale</button> "
+                "<span id='apk-info'></span></p><img id='apk-qr' alt='App update QR code' width='240' hidden>"
                 "<button type='button' id='enable-autostart'>Enable receiver when Studio starts</button>"
                 "<button type='button' id='disable-autostart'>Disable receiver startup</button>"
                 "<span id='autostart-info'></span>"
@@ -309,7 +415,38 @@ def make_router(content_root):
                 "<p><a href='/phone-media?months=4'>Four-month cutoff</a> · "
                 "<a href='/phone-media?months=5'>Five-month cutoff</a> · <a href='/'>Back to Studio</a></p>"
                 f"<script>const token='{csrf}';"
-                """document.querySelectorAll('button[data-decision]').forEach(b => b.addEventListener('click', async () => {
+                """document.getElementById('share-apk').addEventListener('click', async () => {
+                    const info=document.getElementById('apk-info');
+                    info.textContent='Preparing…';
+                    const response=await fetch('/phone-media/share-apk', {method:'POST',
+                        headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                        body:JSON.stringify({address:document.getElementById('listen-address').value})});
+                    if (!response.ok) { info.textContent='Could not share the update. Check Tailscale and the address.'; return; }
+                    const result=await response.json();
+                    info.textContent='Scan on the phone connected to Tailscale. The link expires after five minutes.';
+                    const qr=document.getElementById('apk-qr'); qr.src=result.qr; qr.hidden=false;
+                });
+                document.querySelectorAll('button[data-request-scan]').forEach(b => b.addEventListener('click', async () => {
+                    if (!confirm('Request a Camera preview scan on this paired phone? Originals stay on the phone.')) return;
+                    const response=await fetch('/phone-media/request-scan', {method:'POST',
+                        headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                        body:JSON.stringify({device:b.dataset.requestScan})});
+                    b.textContent=response.ok ? 'Scan requested' : 'Could not request scan';
+                }));
+                document.querySelectorAll('button[data-cancel-requests]').forEach(b => b.addEventListener('click', async () => {
+                    const response=await fetch('/phone-media/cancel-requests', {method:'POST',
+                        headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                        body:JSON.stringify({device:b.dataset.cancelRequests})});
+                    b.textContent=response.ok ? 'Queued requests cancelled' : 'Could not cancel requests';
+                }));
+                document.querySelectorAll('button[data-request-preview]').forEach(b => b.addEventListener('click', async () => {
+                    const row=b.closest('li'), d=row.dataset;
+                    const response=await fetch('/phone-media/request-preview', {method:'POST',
+                        headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                        body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision})});
+                    row.querySelector('.message').textContent=response.ok ? ' Preview requested' : ' Could not request preview';
+                }));
+                document.querySelectorAll('button[data-decision]').forEach(b => b.addEventListener('click', async () => {
                     const row=b.closest('li'), d=row.dataset;
                     const response=await fetch('/phone-media/review', {method:'POST',
                         headers:{'Content-Type':'application/json','X-Phone-Token':token},
@@ -972,8 +1109,10 @@ def make_router(content_root):
                 or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
             raise HTTPException(403, 'Invalid request')
         from .paired_receiver import PairedStore
+        from .remote_work import RemoteWork
         store = PairedStore(root)
         store.unpair(body.device)
+        RemoteWork(root).clear_device(body.device)
         Catalogue(root / 'Metadata' / 'catalogue.sqlite').revoke_device(body.device)
         if not store.devices():
             from .receiver_autostart import save_settings

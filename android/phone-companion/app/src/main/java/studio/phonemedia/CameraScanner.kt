@@ -12,6 +12,14 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import androidx.work.WorkManager
+import androidx.work.OneTimeWorkRequest
+import androidx.work.ExistingWorkPolicy
+import androidx.work.Constraints
+import androidx.work.NetworkType
+import androidx.work.Data
+import androidx.work.BackoffPolicy
+import java.util.concurrent.TimeUnit
 import java.util.UUID
 import java.security.MessageDigest
 
@@ -42,6 +50,26 @@ object CameraScanner {
 
     private fun cameraArgs(): Array<String> = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
         MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(), "DCIM/Camera/")
+
+    fun findRequestedPreview(context: Context, assetId: String, revision: String, size: Long): Uri? {
+        require(assetId.matches(Regex("[a-f0-9]{64}")) && revision.isNotEmpty() && revision.length <= 200 && size in 1..2_000_000_000L)
+        val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        var selection = "${MediaStore.MediaColumns.SIZE}=? AND (${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?) AND ${MediaStore.MediaColumns.IS_PENDING}=0"
+        if (Build.VERSION.SDK_INT >= 30) selection += " AND ${MediaStore.MediaColumns.IS_TRASHED}=0"
+        val args = arrayOf(size.toString(), MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(), MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
+        return context.contentResolver.query(collection, arrayOf(MediaStore.Files.FileColumns._ID), selection, args, null)?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+            var checked = 0
+            while (cursor.moveToNext()) {
+                if (++checked > 1000) error("Too many matching files")
+                val id = cursor.getLong(idColumn)
+                if (MediaIdentity.primaryAssetId(id) != assetId) continue
+                val uri = ContentUris.withAppendedId(collection, id)
+                return@use if (MediaIdentity.revision(context, uri) == revision) uri else null
+            }
+            null
+        }
+    }
 
     fun scope(context: Context): Scope {
         if (!hasAccess(context)) return Scope(emptyMap(), true)
@@ -171,6 +199,25 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
                 note("Selected-item background preview synced.")
                 return Result.success()
             }
+            val remoteId = inputData.getString("remote_work_id")
+            if (remoteId != null && PairedClient.pendingWork(applicationContext)?.optString("id") != remoteId) return Result.success()
+            if (remoteId != null && inputData.getString("remote_action") == "preview_item") {
+                val assetId = inputData.getString("remote_asset_id") ?: return Result.failure()
+                val revision = inputData.getString("remote_revision") ?: return Result.failure()
+                val size = inputData.getLong("remote_size", -1)
+                val uri = CameraScanner.findRequestedPreview(applicationContext, assetId, revision, size)
+                    ?: run { note("Requested item is unavailable or changed."); return Result.retry() }
+                val writer = PreviewBundleWriter(applicationContext, CameraScanner.deviceId(applicationContext))
+                temp.outputStream().use { writer.createBundle(it, listOf(uri)) { isStopped } }
+                if (isStopped || writer.selectedRevisions[uri] != revision ||
+                    MediaIdentity.revision(applicationContext, uri) != revision ||
+                    PairedClient.pendingWork(applicationContext)?.optString("id") != remoteId) return Result.retry()
+                PairedClient.send(applicationContext, temp, remoteId) { isStopped }
+                if (isStopped) return Result.failure()
+                PairedClient.completeScan(applicationContext, remoteId)
+                note("Requested item preview synced.")
+                return Result.success()
+            }
             val scope = CameraScanner.scope(applicationContext)
             if (isStopped) return Result.failure()
             val refresh = PairedClient.reconcile(applicationContext, scope.ids.keys, scope.complete)
@@ -179,18 +226,27 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
             }
             applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
                 .putBoolean("camera_scope_complete", scope.complete).apply()
-            if (!CameraScanner.hasAccess(applicationContext)) { note("Camera access is unavailable. Choose access in the app."); return Result.success() }
+            if (!CameraScanner.hasAccess(applicationContext)) { note("Camera access is unavailable. Choose access in the app."); return if (remoteId == null) Result.success() else Result.retry() }
             val (items, checkpoint) = CameraScanner.find(applicationContext)
-            if (items.isEmpty() || checkpoint == null) { note("No new permitted Camera items found."); return Result.success() }
+            if (items.isEmpty() || checkpoint == null) {
+                if (remoteId != null) PairedClient.completeScan(applicationContext, remoteId)
+                note("No new permitted Camera items found."); return Result.success()
+            }
             val writer = PreviewBundleWriter(applicationContext, CameraScanner.deviceId(applicationContext))
             temp.outputStream().use { writer.createBundle(it, items) { isStopped } }
             if (isStopped) return Result.failure()
-            PairedClient.send(applicationContext, temp) { isStopped }
+            if (remoteId != null && PairedClient.pendingWork(applicationContext)?.optString("id") != remoteId) return Result.success()
+            PairedClient.send(applicationContext, temp, remoteId) { isStopped }
             if (isStopped) return Result.failure()
             CameraScanner.commit(applicationContext, checkpoint)
             applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
                 .putInt("camera_pending_count", 0)
                 .putLong("camera_last_sync_ms", System.currentTimeMillis()).apply()
+            if (remoteId != null && CameraScanner.find(applicationContext).first.isNotEmpty()) {
+                note("Camera preview batch synced; more items are pending.")
+                return Result.retry()
+            }
+            if (remoteId != null) PairedClient.completeScan(applicationContext, remoteId)
             note("Camera background previews synced.")
             Result.success()
         } catch (e: Exception) {
@@ -198,4 +254,35 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
             Result.retry()
         } finally { temp.delete() }
     }
+}
+
+class RemotePollWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+    override fun doWork(): Result { return try {
+        val work = PairedClient.pendingWork(applicationContext)
+        applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
+            .putString("remote_poll_status", if (work == null) "No laptop requests pending." else "Laptop request received.").apply()
+        if (work == null) return Result.success()
+        val id = work.getString("id")
+        val action = work.getString("action")
+        val input = Data.Builder().putString("remote_work_id", id).putString("remote_action", action)
+        if (action == "preview_item") {
+            input.putString("remote_asset_id", work.getString("asset_id"))
+                .putString("remote_revision", work.getString("revision"))
+                .putLong("remote_size", work.getLong("size"))
+        }
+        val constraints = Constraints.Builder().setRequiresCharging(true)
+            .setRequiredNetworkType(NetworkType.UNMETERED).build()
+        val request = OneTimeWorkRequest.Builder(CameraSyncWorker::class.java)
+            .setInputData(input.build())
+            .addTag("phone-media-remote-scan")
+            .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
+            .setConstraints(constraints).build()
+        WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+            "phone-media-remote-$id", ExistingWorkPolicy.KEEP, request)
+        Result.success()
+    } catch (e: Exception) {
+        applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
+            .putString("remote_poll_status", "Laptop check failed (${e.javaClass.simpleName}).").apply()
+        Result.retry()
+    } }
 }

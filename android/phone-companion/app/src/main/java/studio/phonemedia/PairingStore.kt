@@ -57,6 +57,32 @@ object PairingStore {
 }
 
 object PairedClient {
+    private fun workRequest(context: Context, path: String, body: ByteArray): JSONObject {
+        val pairing = PairingStore.load(context) ?: error("Phone is not paired")
+        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, path)
+        try {
+            connection.setFixedLengthStreamingMode(body.size)
+            connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
+            connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.outputStream.use { it.write(body) }
+            if (connection.responseCode != 200) error("Remote work request failed")
+            return JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+        } finally { connection.disconnect() }
+    }
+
+    fun pendingWork(context: Context): JSONObject? {
+        val work = workRequest(context, "/work", "{}".toByteArray()).optJSONObject("work") ?: return null
+        if (work.optString("action") !in setOf("scan_camera", "preview_item")) error("Unsupported remote action")
+        val id = work.getString("id")
+        require(id.matches(Regex("[a-f0-9-]{36}")))
+        return work
+    }
+
+    fun completeScan(context: Context, id: String) {
+        workRequest(context, "/work/complete", JSONObject().put("id", id).toString().toByteArray(Charsets.UTF_8))
+    }
+
     fun pair(context: Context, host: String, pin: String, code: String) {
         val connection = PinnedConnection.openPinned(host, pin, "/pair")
         try {
@@ -72,7 +98,7 @@ object PairedClient {
         } finally { connection.disconnect() }
     }
 
-    fun send(context: Context, file: File, stopped: () -> Boolean = { false }) {
+    fun send(context: Context, file: File, workId: String? = null, stopped: () -> Boolean = { false }) {
         val pairing = PairingStore.load(context) ?: error("Phone is not paired")
         require(file.length() in 1L..100_000_000L)
         val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, "/preview-bundle")
@@ -80,6 +106,10 @@ object PairedClient {
             connection.setFixedLengthStreamingMode(file.length())
             connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
             connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
+            if (workId != null) {
+                require(workId.matches(Regex("[a-f0-9-]{36}")))
+                connection.setRequestProperty("X-Work-Id", workId)
+            }
             connection.setRequestProperty("Content-Type", "application/zip")
             connection.outputStream.use { output ->
                 file.inputStream().use { input ->

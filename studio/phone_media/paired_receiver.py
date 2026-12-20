@@ -20,6 +20,7 @@ from .bundle import import_bundle
 from .catalogue import Catalogue
 from .windows_secret import protect, unprotect
 from .network import validate_receiver_address
+from .remote_work import RemoteWork
 
 MAX_BUNDLE = 100_000_000
 OPENSSL = Path(r'C:\Program Files\Git\usr\bin\openssl.exe')
@@ -121,6 +122,7 @@ def serve(address, port, content_root, stop_file=None):
     validate_receiver_address(address)
     root = Path(content_root).resolve() / 'Phone Media'
     store = PairedStore(root)
+    work = RemoteWork(root)
     cert, key, password, fingerprint = store.certificate()
     catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
     pair_code = secrets.token_urlsafe(32)
@@ -158,6 +160,7 @@ def serve(address, port, content_root, stop_file=None):
                         pair_failures += 1
                         self.send_error(403)
                         return
+                    work.clear_device(device)
                     token = store.pair(device)
                     pair_used = True
                 self.answer(200, {'token': token})
@@ -172,11 +175,32 @@ def serve(address, port, content_root, stop_file=None):
                     if not store.unpair(device, token):
                         self.send_error(403)
                         return
+                    work.clear_device(device)
                     catalogue.revoke_device(device)
                     if not store.devices():
                         from .receiver_autostart import save_settings
                         save_settings(content_root, False)
                 self.answer(200, {'unpaired': True})
+                return
+            if self.path == '/work':
+                try:
+                    with transfer_lock:
+                        pending = store.import_if_authorized(device, token, lambda: work.pending(device))
+                    self.answer(200, {'work': pending})
+                except Exception:
+                    self.send_error(403)
+                return
+            if self.path == '/work/complete':
+                try:
+                    size = int(self.headers.get('Content-Length', '-1'))
+                    if size < 2 or size > 1024:
+                        raise ValueError('Invalid work response')
+                    body = json.loads(self.rfile.read(size))
+                    with transfer_lock:
+                        store.import_if_authorized(device, token, lambda: work.complete(device, body['id']))
+                    self.answer(200, {'completed': True})
+                except Exception:
+                    self.send_error(400, 'Work completion rejected')
                 return
             if self.path == '/scope':
                 try:
@@ -212,6 +236,13 @@ def serve(address, port, content_root, stop_file=None):
                 self.send_error(404)
                 return
             try:
+                work_id = self.headers.get('X-Work-Id', '')
+                if work_id and not re.fullmatch(r'[a-f0-9-]{36}', work_id):
+                    raise ValueError('Invalid work request')
+                if work_id:
+                    requested_work = work.pending(device)
+                    if not requested_work or requested_work['id'] != work_id:
+                        raise ValueError('Work request expired or unavailable')
                 length = int(self.headers.get('Content-Length', '-1'))
                 if length <= 0 or length > MAX_BUNDLE:
                     raise ValueError('Invalid size')
@@ -241,9 +272,25 @@ def serve(address, port, content_root, stop_file=None):
                         manifest = json.loads(archive.read(info))
                         if manifest.get('device') != device:
                             raise ValueError('Device mismatch')
+                        if work_id:
+                            items = manifest.get('items')
+                            if not isinstance(items, list):
+                                raise ValueError('Invalid requested bundle')
+                            if requested_work['action'] == 'preview_item':
+                                if (len(items) != 1 or str(items[0].get('id')) != requested_work['asset_id']
+                                        or str(items[0].get('revision')) != requested_work['revision']
+                                        or items[0].get('size') != requested_work['size']):
+                                    raise ValueError('Requested item changed')
+                            elif (requested_work['action'] != 'scan_camera' or len(items) > 50
+                                  or any(item.get('folder') != 'Camera' for item in items)):
+                                raise ValueError('Requested Camera scope changed')
                     with transfer_lock:
                         if not store.authorized(device, token) or (stop_file and Path(stop_file).exists()):
                             raise ValueError('Pairing revoked')
+                        if work_id:
+                            current_work = work.pending(device)
+                            if not current_work or current_work != requested_work:
+                                raise ValueError('Work request expired or changed')
                         result = store.import_if_authorized(device, token,
                             lambda: import_bundle(catalogue, path, root / '.Temporary' / 'Previews'))
                     self.answer(200, result)

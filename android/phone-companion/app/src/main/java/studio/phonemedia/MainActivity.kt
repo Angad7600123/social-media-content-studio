@@ -29,6 +29,8 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequest
 import androidx.work.Data
+import androidx.work.OneTimeWorkRequest
+import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -287,9 +289,46 @@ class MainActivity : Activity() {
             }
         })
         panel.addView(Button(this).apply {
+            text = "Enable laptop scan requests"
+            setOnClickListener {
+                if (try { PairingStore.load(this@MainActivity) == null } catch (_: Exception) { true }) {
+                    status.text = "Pair with the laptop first."; return@setOnClickListener
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setMessage("Allow this phone to check the paired laptop for Camera preview scan requests while charging on unmetered Wi-Fi? Originals remain on the phone.")
+                    .setPositiveButton("Enable") { _, _ ->
+                        val constraints = Constraints.Builder().setRequiresCharging(true)
+                            .setRequiredNetworkType(NetworkType.UNMETERED).build()
+                        val work = PeriodicWorkRequest.Builder(RemotePollWorker::class.java, 15, TimeUnit.MINUTES)
+                            .setConstraints(constraints).build()
+                        WorkManager.getInstance(this@MainActivity).enqueueUniquePeriodicWork(
+                            "phone-media-remote-poll", ExistingPeriodicWorkPolicy.UPDATE, work)
+                        status.text = "Laptop scan requests enabled. Android controls the check timing."
+                    }.setNegativeButton("Cancel", null).show()
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "Check laptop requests now"
+            setOnClickListener {
+                if (try { PairingStore.load(this@MainActivity) == null } catch (_: Exception) { true }) {
+                    status.text = "Pair with the laptop first."; return@setOnClickListener
+                }
+                val constraints = Constraints.Builder().setRequiresCharging(true)
+                    .setRequiredNetworkType(NetworkType.UNMETERED).build()
+                val work = OneTimeWorkRequest.Builder(RemotePollWorker::class.java)
+                    .addTag("phone-media-remote-poll-now").setConstraints(constraints).build()
+                WorkManager.getInstance(this@MainActivity).enqueueUniqueWork(
+                    "phone-media-remote-poll-now", ExistingWorkPolicy.KEEP, work)
+                status.text = "Laptop check scheduled. It runs while charging on unmetered Wi-Fi."
+            }
+        })
+        panel.addView(Button(this).apply {
             text = "Pause automatic previews"
             setOnClickListener {
                 WorkManager.getInstance(this@MainActivity).cancelUniqueWork("phone-media-camera-sync")
+                WorkManager.getInstance(this@MainActivity).cancelUniqueWork("phone-media-remote-poll")
+                WorkManager.getInstance(this@MainActivity).cancelAllWorkByTag("phone-media-remote-poll-now")
+                WorkManager.getInstance(this@MainActivity).cancelAllWorkByTag("phone-media-remote-scan")
                 pauseSelectedSync()
                 getSharedPreferences("phone_media", MODE_PRIVATE).edit()
                     .putString("camera_sync_status", "Automatic previews are paused.").apply()
@@ -300,6 +339,9 @@ class MainActivity : Activity() {
             text = "Stop automatic previews and unpair"
             setOnClickListener {
                 WorkManager.getInstance(this@MainActivity).cancelUniqueWork("phone-media-camera-sync")
+                WorkManager.getInstance(this@MainActivity).cancelUniqueWork("phone-media-remote-poll")
+                WorkManager.getInstance(this@MainActivity).cancelAllWorkByTag("phone-media-remote-poll-now")
+                WorkManager.getInstance(this@MainActivity).cancelAllWorkByTag("phone-media-remote-scan")
                 pauseSelectedSync()
                 status.text = "Removing pairing…"
                 Thread {
@@ -585,6 +627,8 @@ class MainActivity : Activity() {
             action(body, "Find new Camera media")
             action(body, "Choose Camera access")
             action(body, "Enable automatic Camera previews")
+            action(body, "Enable laptop scan requests")
+            action(body, "Check laptop requests now")
             action(body, "Sync selected item in background")
             action(body, "Pause automatic previews")
             action(body, "Stop automatic previews and unpair")
