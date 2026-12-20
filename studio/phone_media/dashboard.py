@@ -1,7 +1,6 @@
 """Opt-in, read-only phone catalogue view in the local Studio."""
 import html
 import secrets
-import ipaddress
 import base64
 import os
 import queue
@@ -20,6 +19,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, FileResponse
 from pydantic import BaseModel, Field
 from .catalogue import Catalogue
+from .network import validate_receiver_address
 
 
 def make_router(content_root):
@@ -838,9 +838,7 @@ def make_router(content_root):
                 or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
             raise HTTPException(403, 'Invalid request')
         try:
-            address = ipaddress.ip_address(body.address)
-            if address.version != 4 or not address.is_private or address.is_multicast or address.is_unspecified:
-                raise ValueError('Invalid private address')
+            validate_receiver_address(body.address)
             scope = (body.device, body.volume, body.media_id, body.revision)
             if body.mode not in ('single', 'paired') or (body.mode == 'paired' and any(scope)):
                 raise ValueError('Invalid connection mode')

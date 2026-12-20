@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import hmac
-import ipaddress
 import json
 import secrets
 import shutil
@@ -15,6 +14,7 @@ from pathlib import Path
 from .bundle import import_bundle
 from .catalogue import Catalogue
 from .transfer import stage_original
+from .network import validate_receiver_address
 
 MAX_BUNDLE = 100_000_000
 MAX_ORIGINAL = 2_000_000_000
@@ -24,9 +24,7 @@ EXTENSIONS = {'image/jpeg': '.jpg', 'image/heic': '.heic', 'image/heif': '.heif'
 
 
 def serve(address, port, content_root, requested=None, stop_file=None):
-    ip = ipaddress.ip_address(address)
-    if ip.version != 4 or not ip.is_private or ip.is_multicast or ip.is_unspecified:
-        raise ValueError('Choose a private IPv4 interface')
+    validate_receiver_address(address)
     openssl = Path(r'C:\Program Files\Git\usr\bin\openssl.exe')
     if not openssl.is_file():
         raise RuntimeError('Git OpenSSL is unavailable')

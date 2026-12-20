@@ -16,7 +16,10 @@ object PinnedConnection {
         val parts = host.split(":")
         require(parts.size == 2 && parts[1].toInt() in 1..65535)
         val address = InetAddress.getByName(parts[0])
-        require(address is Inet4Address && address.isSiteLocalAddress)
+        require(address is Inet4Address)
+        val octets = address.address.map { it.toInt() and 0xff }
+        val tailscaleRange = octets[0] == 100 && octets[1] in 64..127
+        require(address.isSiteLocalAddress || tailscaleRange)
         val manager = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {

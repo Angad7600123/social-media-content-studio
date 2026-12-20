@@ -1,6 +1,5 @@
 """Optional paired receiver startup when the local Studio is launched."""
 import argparse
-import ipaddress
 import json
 import os
 import socket
@@ -9,6 +8,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from .network import validate_receiver_address
 
 
 def settings_path(content_root, create=True):
@@ -23,9 +23,7 @@ def settings_path(content_root, create=True):
 
 def save_settings(content_root, enabled, address=None):
     if enabled:
-        ip = ipaddress.ip_address(address)
-        if ip.version != 4 or not ip.is_private or ip.is_unspecified or ip.is_multicast:
-            raise ValueError('Choose a private IPv4 address')
+        validate_receiver_address(address)
         from .paired_receiver import PairedStore
         if not PairedStore(Path(content_root).resolve() / 'Phone Media').devices():
             raise ValueError('Pair a phone first')
@@ -50,9 +48,7 @@ def start_if_enabled(content_root):
     if not PairedStore(Path(content_root).resolve() / 'Phone Media').devices():
         return {'enabled': False, 'reason': 'no paired devices'}
     address = str(setting.get('address', ''))
-    ip = ipaddress.ip_address(address)
-    if ip.version != 4 or not ip.is_private or ip.is_unspecified or ip.is_multicast:
-        raise ValueError('Invalid saved receiver address')
+    validate_receiver_address(address)
     try:
         with socket.create_connection((address, 8768), timeout=1):
             return {'enabled': True, 'already_listening': True}

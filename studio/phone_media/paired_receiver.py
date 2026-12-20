@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import hmac
-import ipaddress
 import json
 import os
 import re
@@ -20,6 +19,7 @@ from pathlib import Path
 from .bundle import import_bundle
 from .catalogue import Catalogue
 from .windows_secret import protect, unprotect
+from .network import validate_receiver_address
 
 MAX_BUNDLE = 100_000_000
 OPENSSL = Path(r'C:\Program Files\Git\usr\bin\openssl.exe')
@@ -118,9 +118,7 @@ class PairedStore:
 
 
 def serve(address, port, content_root, stop_file=None):
-    ip = ipaddress.ip_address(address)
-    if ip.version != 4 or not ip.is_private or ip.is_multicast or ip.is_unspecified:
-        raise ValueError('Choose a private IPv4 interface')
+    validate_receiver_address(address)
     root = Path(content_root).resolve() / 'Phone Media'
     store = PairedStore(root)
     cert, key, password, fingerprint = store.certificate()
