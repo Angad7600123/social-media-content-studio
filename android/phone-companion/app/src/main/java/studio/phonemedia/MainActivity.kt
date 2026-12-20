@@ -182,7 +182,7 @@ class MainActivity : Activity() {
                                 PairedClient.pair(this@MainActivity, host, pin, token)
                                 runOnUiThread { code.setText(""); status.text = "Paired. Automatic preview sync remains off until enabled." }
                             } catch (e: Exception) {
-                                runOnUiThread { status.text = "Pairing failed. Check the laptop details." }
+                                runOnUiThread { status.text = "Pairing failed (${e.javaClass.simpleName}): ${e.message?.take(160) ?: "No detail"}" }
                             }
                         }.start()
                     }.setNegativeButton("Cancel", null).show()
