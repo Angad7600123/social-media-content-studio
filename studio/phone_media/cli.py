@@ -20,7 +20,7 @@ def main():
     commands.add_parser('similar')
     commands.add_parser('candidates')
     report = commands.add_parser('report')
-    report.add_argument('--months', type=int, choices=[4, 5], default=5)
+    report.add_argument('--months', type=int, choices=range(4, 121), metavar='MONTHS', default=5)
     protect = commands.add_parser('protect')
     protect.add_argument('device')
     protect.add_argument('volume')

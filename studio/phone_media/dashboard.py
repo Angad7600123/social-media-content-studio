@@ -304,8 +304,8 @@ def make_router(content_root):
                          f'Volume <code>{html.escape(str(item["volume"]))}</code><br>'
                          f'Media ID <code>{html.escape(str(item["media_id"]))}</code><br>'
                          f'Revision <code>{html.escape(str(item["revision"]))}</code></p></details></li>')
-        if months not in (4, 5):
-            raise HTTPException(400, 'Choose four or five months')
+        if not 4 <= months <= 120:
+            raise HTTPException(400, 'Choose an archive age between 4 and 120 months')
         report = catalogue.archive_report(months=months)
         scope_status = catalogue.scope_status()
         scope_summary = ''.join(
@@ -416,8 +416,8 @@ def make_router(content_root):
                 '</ul><p>' + ' · '.join(paging) + '</p>' +
                 f"<h2>Storage review</h2><p>Cutoff {report['cutoff']}. "
                 f"{held} bytes held for review. No files are removed.</p><ul>{breakdown}</ul>"
-                "<p><a href='/phone-media?months=4'>Four-month cutoff</a> · "
-                "<a href='/phone-media?months=5'>Five-month cutoff</a> · <a href='/'>Back to Studio</a></p>"
+                f"<form><label>Archive age in months <input type='number' name='months' min='4' max='120' value='{months}'></label> "
+                "<button>Update storage review</button></form><p><a href='/'>Back to Studio</a></p>"
                 f"<script>const token='{csrf}';"
                 """document.getElementById('share-apk').addEventListener('click', async () => {
                     const info=document.getElementById('apk-info');

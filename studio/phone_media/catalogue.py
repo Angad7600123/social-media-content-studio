@@ -601,8 +601,8 @@ class Catalogue:
                 raise ValueError('Asset revision unavailable')
 
     def archive_report(self, today=None, months=5):
-        if months not in (4, 5):
-            raise ValueError('Choose four or five months')
+        if not isinstance(months, int) or isinstance(months, bool) or not 4 <= months <= 120:
+            raise ValueError('Choose an archive age between 4 and 120 months')
         today = today or date.today()
         month_index = today.year * 12 + today.month - 1 - months
         year, month0 = divmod(month_index, 12)
