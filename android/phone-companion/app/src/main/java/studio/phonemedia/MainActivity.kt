@@ -258,8 +258,16 @@ class MainActivity : Activity() {
                     .setPositiveButton("Enable") { _, _ ->
                         try {
                             pauseSelectedSync()
-                            val alreadyGranted = contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
-                            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            val mediaPath = uri.toString()
+                            val fullMediaRead = if (Build.VERSION.SDK_INT >= 33) {
+                                (mediaPath.matches(Regex("content://media/external_primary/video/media/[0-9]+")) &&
+                                    checkSelfPermission("android.permission.READ_MEDIA_VIDEO") == PackageManager.PERMISSION_GRANTED) ||
+                                (mediaPath.matches(Regex("content://media/external_primary/images/media/[0-9]+")) &&
+                                    checkSelfPermission("android.permission.READ_MEDIA_IMAGES") == PackageManager.PERMISSION_GRANTED)
+                            } else uri.authority == MediaStore.AUTHORITY &&
+                                checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                            val alreadyGranted = fullMediaRead || contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+                            if (!fullMediaRead) contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             check(getSharedPreferences("phone_media", MODE_PRIVATE).edit()
                                 .putString("selected_sync_uri", uri.toString())
                                 .putBoolean("selected_sync_owns_grant", !alreadyGranted).remove("selected_sync_key").commit())
