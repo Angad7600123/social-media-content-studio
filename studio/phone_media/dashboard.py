@@ -603,10 +603,13 @@ def make_router(content_root):
                 "<a href='/phone-media'>Back to Phone Media</a></p>")
 
     @router.get('/phone-media/review-suggestions', response_class=HTMLResponse)
-    def review_suggestions():
+    def review_suggestions(offset: int = 0):
         from .analysis import review_suggestions as suggest
+        if offset < 0 or offset > 10_000_000:
+            raise HTTPException(400, 'Invalid page offset')
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
-        items = suggest(catalogue.search(limit=100), catalogue)
+        page = catalogue.search(limit=100, offset=offset)
+        items = suggest(page, catalogue)
         rows = []
         for item in items:
             query = urlencode({'device': item['device'], 'volume': item['volume'],
@@ -616,11 +619,14 @@ def make_router(content_root):
             rows.append(f'<li><img loading="lazy" width="180" src="/phone-media/frame?{html.escape(query, quote=True)}" alt="Preview">'
                         f'<br><a href="/phone-media?{html.escape(search, quote=True)}">{html.escape(item["name"])}</a>'
                         f'<p>{reasons}</p></li>')
+        navigation = (f"<a href='/phone-media/review-suggestions?offset={max(0, offset - 100)}'>Previous page</a> · " if offset else '')
+        if len(page) == 100:
+            navigation += f"<a href='/phone-media/review-suggestions?offset={offset + 100}'>Next page</a> · "
         return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
-                "<title>Media review</title><h1>Media review</h1><p>Suggestions from the first 100 cached photos. "
+                f"<title>Media review</title><h1>Media review</h1><p>Suggestions from catalogue items {offset + 1}–{offset + len(page)}. "
                 "Nothing is removed. Protected and kept items are omitted.</p><ul>" +
                 (''.join(rows) or '<li>No review suggestions.</li>') +
-                "</ul><p><a href='/phone-media'>Back to Phone Media</a></p>")
+                f"</ul><p>{navigation}<a href='/phone-media'>Back to Phone Media</a></p>")
 
     @router.get('/phone-media/similar', response_class=HTMLResponse)
     def similar():
