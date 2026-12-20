@@ -474,13 +474,15 @@ class Catalogue:
             return [dict(row) for row in db.execute(
                 'SELECT device,complete,reconciled_at FROM device_scope ORDER BY reconciled_at DESC')]
 
-    def search(self, query='', profile='personal', limit=100, usage=None, offset=0):
+    def search(self, query='', profile='personal', limit=100, usage=None, offset=0, folder=None):
         if profile not in ('personal', 'business'):
             raise PermissionError('Phone media unavailable for this profile')
         if usage is not None and usage not in ('unused', 'editing', 'used', 'published'):
             raise ValueError('Invalid usage status')
         if not isinstance(offset, int) or offset < 0 or offset > 10000000:
             raise ValueError('Invalid page offset')
+        if folder is not None and folder not in ('Camera', 'Screenshots', 'Downloads', 'Messaging', 'Other', 'Selected'):
+            raise ValueError('Invalid folder')
         with self.connect() as db:
             return [dict(row) for row in db.execute(
                 '''SELECT a.*,n.tags,n.description,n.review,d.mime,d.duration,d.sampling_limited,l.studio_media_id,p.photo_path,c.captured_at_ms,
@@ -505,8 +507,9 @@ class Catalogue:
                    WHERE a.available=1 AND (a.name LIKE ? OR a.folder LIKE ?
                    OR n.tags LIKE ? OR n.description LIKE ? OR t.search_text LIKE ? OR e.name LIKE ?)
                    AND (? IS NULL OR COALESCE(u.status,'unused')=?)
+                   AND (? IS NULL OR a.folder=?)
                    ORDER BY a.captured DESC,a.device,a.volume,a.media_id LIMIT ? OFFSET ?''',
-                (profile,) + ('%' + query + '%',) * 6 + (usage, usage, min(max(limit, 1), 500), offset))]
+                (profile,) + ('%' + query + '%',) * 6 + (usage, usage, folder, folder, min(max(limit, 1), 500), offset))]
 
     def set_event(self, device, volume, media_id, revision, name):
         name = name.strip()

@@ -767,12 +767,12 @@ def make_router(content_root):
                 "<a href='/phone-media'>Back to Phone Media</a></p>")
 
     @router.get('/phone-media/review-suggestions', response_class=HTMLResponse)
-    def review_suggestions(offset: int = 0):
+    def review_suggestions(offset: int = 0, folder: str = ''):
         from .analysis import review_suggestions as suggest
-        if offset < 0 or offset > 10_000_000:
-            raise HTTPException(400, 'Invalid page offset')
+        if offset < 0 or offset > 10_000_000 or folder not in ('', 'Screenshots', 'Downloads', 'Messaging'):
+            raise HTTPException(400, 'Invalid page offset or folder')
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
-        page = catalogue.search(limit=100, offset=offset)
+        page = catalogue.search(limit=100, offset=offset, folder=folder or None)
         items = suggest(page, catalogue)
         rows = []
         for item in items:
@@ -780,15 +780,22 @@ def make_router(content_root):
                                'media_id': item['media_id'], 'sample_time': item['sample_time']})
             search = urlencode({'q': item['name']})
             reasons = ' '.join(html.escape(reason) for reason in item['reasons'])
-            rows.append(f'<li><img loading="lazy" width="180" src="/phone-media/frame?{html.escape(query, quote=True)}" alt="Preview">'
+            preview = (f'<img loading="lazy" width="180" src="/phone-media/frame?{html.escape(query, quote=True)}" alt="Preview">'
+                       if item['sample_time'] is not None else '<span>Preview unavailable</span>')
+            rows.append(f'<li>{preview}'
                         f'<br><a href="/phone-media?{html.escape(search, quote=True)}">{html.escape(item["name"])}</a>'
                         f'<p>{reasons}</p></li>')
-        navigation = (f"<a href='/phone-media/review-suggestions?offset={max(0, offset - 100)}'>Previous page</a> · " if offset else '')
+        folder_query = urlencode({'folder': folder})
+        navigation = (f"<a href='/phone-media/review-suggestions?{folder_query}&amp;offset={max(0, offset - 100)}'>Previous page</a> · " if offset else '')
         if len(page) == 100:
-            navigation += f"<a href='/phone-media/review-suggestions?offset={offset + 100}'>Next page</a> · "
+            navigation += f"<a href='/phone-media/review-suggestions?{folder_query}&amp;offset={offset + 100}'>Next page</a> · "
         return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 f"<title>Media review</title><h1>Media review</h1><p>Suggestions from catalogue items {offset + 1}–{offset + len(page)}. "
-                "Nothing is removed. Protected and kept items are omitted.</p><ul>" +
+                "Nothing is removed. Protected and kept items are omitted. Folder labels are not judgments of value.</p>"
+                "<p><a href='/phone-media/review-suggestions'>All</a> · "
+                "<a href='/phone-media/review-suggestions?folder=Screenshots'>Screenshots</a> · "
+                "<a href='/phone-media/review-suggestions?folder=Downloads'>Downloads</a> · "
+                "<a href='/phone-media/review-suggestions?folder=Messaging'>Messaging</a></p><ul>" +
                 (''.join(rows) or '<li>No review suggestions.</li>') +
                 f"</ul><p>{navigation}<a href='/phone-media'>Back to Phone Media</a></p>")
 

@@ -117,26 +117,31 @@ def review_suggestions(items, catalogue):
     for item in items[:100]:
         if item['protected'] or item['review'] in ('keep', 'unwanted'):
             continue
-        if not (item.get('mime') or '').startswith('image/'):
+        mime = item.get('mime') or ''
+        if not (mime.startswith('image/') or mime.startswith('video/')):
             continue
         reasons = []
-        if item.get('folder') == 'Screenshots':
-            reasons.append('Screenshot folder. Review its contents; it may contain important information.')
+        folder_reasons = {
+            'Screenshots': 'Screenshot folder. Review its contents; it may contain important information.',
+            'Downloads': 'Downloads folder. Review before making any decision.',
+            'Messaging': 'Messaging folder. Review before making any decision.',
+        }
+        if item.get('folder') in folder_reasons:
+            reasons.append(folder_reasons[item['folder']])
         frames = catalogue.frames(item['device'], item['volume'], item['media_id'])
-        if not frames:
-            continue
-        try:
-            values = analyse_preview(frames[0]['path'])
-        except ValueError:
-            continue
-        if values['brightness'] < 5:
-            reasons.append('Very dark preview. It may be intentional.')
-        if values['sharpness'] < 5:
-            reasons.append('Very little edge detail. This may be blur or an intentional composition.')
+        if frames and mime.startswith('image/'):
+            try:
+                values = analyse_preview(frames[0]['path'])
+                if values['brightness'] < 5:
+                    reasons.append('Very dark preview. It may be intentional.')
+                if values['sharpness'] < 5:
+                    reasons.append('Very little edge detail. This may be blur or an intentional composition.')
+            except ValueError:
+                pass
         if reasons:
             suggestions.append({'device': item['device'], 'volume': item['volume'],
                                 'media_id': item['media_id'], 'name': item['name'],
-                                'sample_time': frames[0]['sample_time'], 'reasons': reasons})
+                                'sample_time': frames[0]['sample_time'] if frames else None, 'reasons': reasons})
     return suggestions
 
 

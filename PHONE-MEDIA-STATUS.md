@@ -47,3 +47,5 @@ Branch: codex/phone-media-studio
 - Added device-scoped queued/completed/expired request counts to the laptop dashboard. A targeted synthetic count/isolation check passed and the running Studio page was reloaded. The final safeguarded S23 one-video request remains queued; Android reports its timing delay as the remaining constraint.
 
 - Archive review age can now be set from 4 to 120 months through the dashboard or CLI. The existing four-month minimum remains enforced. Synthetic date and boundary checks passed; the live dashboard accepted a six-month review. The final safeguarded S23 preview request remains queued for Android scheduling.
+
+- Cleanup review now filters Screenshots, Downloads and Messaging in SQL before pagination, includes selected videos, and retains folder-based suggestions when temporary previews are unavailable. Protected items remain excluded. Synthetic category and missing-preview checks passed; the live screenshot filter responded. This is folder-based review, not semantic AI classification. The final safeguarded one-video remote request is still pending.
