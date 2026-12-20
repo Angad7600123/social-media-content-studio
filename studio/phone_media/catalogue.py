@@ -396,6 +396,27 @@ class Catalogue:
                 (device, volume, media_id, revision))
             return [dict(row) for row in rows]
 
+    def description_progress(self, model):
+        with self.connect() as db:
+            row = db.execute('''SELECT COUNT(*) AS total, COALESCE(SUM(EXISTS(
+                SELECT 1 FROM frame_descriptions d WHERE d.device=a.device AND d.volume=a.volume
+                AND d.media_id=a.media_id AND d.revision=a.revision AND d.model=?)),0) AS described
+                FROM assets a WHERE a.available=1''', (model,)).fetchone()
+            return dict(row)
+
+    def undescribed_previews(self, model, limit=50, offset=0):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('''SELECT a.device,a.volume,a.media_id,a.revision,
+                f.sample_time,f.path FROM assets a JOIN frames f ON f.device=a.device AND f.volume=a.volume
+                AND f.media_id=a.media_id AND f.revision=a.revision
+                WHERE a.available=1 AND f.sample_time=(SELECT MIN(f2.sample_time) FROM frames f2
+                WHERE f2.device=a.device AND f2.volume=a.volume AND f2.media_id=a.media_id
+                AND f2.revision=a.revision) AND NOT EXISTS (SELECT 1 FROM frame_descriptions d
+                WHERE d.device=a.device AND d.volume=a.volume AND d.media_id=a.media_id
+                AND d.revision=a.revision AND d.model=?)
+                ORDER BY a.device,a.volume,a.media_id LIMIT ? OFFSET ?''',
+                (model, min(max(limit, 1), 500), max(offset, 0)))]
+
     def save_frame_description(self, device, volume, media_id, revision, sample_time, description, model):
         with self.connect() as db:
             exists = db.execute('''SELECT 1 FROM assets WHERE device=? AND volume=? AND media_id=?
@@ -505,11 +526,14 @@ class Catalogue:
                      AND a.media_id=em.media_id AND a.revision=em.revision
                    LEFT JOIN user_events e ON e.id=em.event_id
                    WHERE a.available=1 AND (a.name LIKE ? OR a.folder LIKE ?
-                   OR n.tags LIKE ? OR n.description LIKE ? OR t.search_text LIKE ? OR e.name LIKE ?)
+                   OR n.tags LIKE ? OR n.description LIKE ? OR t.search_text LIKE ? OR e.name LIKE ?
+                   OR EXISTS (SELECT 1 FROM frame_descriptions fd WHERE fd.device=a.device
+                       AND fd.volume=a.volume AND fd.media_id=a.media_id AND fd.revision=a.revision
+                       AND fd.description LIKE ?))
                    AND (? IS NULL OR COALESCE(u.status,'unused')=?)
                    AND (? IS NULL OR a.folder=?)
                    ORDER BY a.captured DESC,a.device,a.volume,a.media_id LIMIT ? OFFSET ?''',
-                (profile,) + ('%' + query + '%',) * 6 + (usage, usage, folder, folder, min(max(limit, 1), 500), offset))]
+                (profile,) + ('%' + query + '%',) * 7 + (usage, usage, folder, folder, min(max(limit, 1), 500), offset))]
 
     def set_event(self, device, volume, media_id, revision, name):
         name = name.strip()

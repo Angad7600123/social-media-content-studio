@@ -33,6 +33,7 @@ def make_router(content_root):
     apk_process = None
     editor_lock = threading.Lock()
     editor_process = None
+    batch_lock = threading.Lock()
 
     class Review(BaseModel):
         device: str = Field(max_length=200)
@@ -307,6 +308,7 @@ def make_router(content_root):
         if not 4 <= months <= 120:
             raise HTTPException(400, 'Choose an archive age between 4 and 120 months')
         report = catalogue.archive_report(months=months)
+        progress = catalogue.description_progress('qwen3-vl:4b-instruct')
         scope_status = catalogue.scope_status()
         scope_summary = ''.join(
             f"<li>Camera scope checked {html.escape(entry['reconciled_at'])} UTC · " +
@@ -366,7 +368,12 @@ def make_router(content_root):
                 "<h1>Phone Media</h1><p>Review your media and discover content locally.</p>"
                 f"<div class='overview'><div><strong>{len(report['items'])}</strong>Catalogue items</div>"
                 f"<div><strong>{held / 1024**3:.2f} GiB</strong>Held for review or protection</div>"
-                f"<div><strong>{len(paired_devices)}</strong>Paired devices</div></div>"
+                f"<div><strong>{len(paired_devices)}</strong>Paired devices</div>"
+                f"<div><strong>{progress['described']} / {progress['total']}</strong>Items with local AI descriptions</div></div>"
+                "<p>AI descriptions cover sampled previews only; they do not assess the entire video or decide what to delete. "
+                "They are remembered for each item revision. Only already available previews are analysed.</p>"
+                "<button type='button' id='describe-batch'>Describe up to 5 available previews locally</button> "
+                "<span id='describe-batch-message'></span>"
                 "<p>Selected previews. Availability does not confirm the phone is connected. "
                 "Marking an item unwanted records your choice and does not remove it.</p>"
                 "<p>Permission changes are reflected after the next successful automatic paired Camera sync. "
@@ -419,7 +426,24 @@ def make_router(content_root):
                 f"<form><label>Archive age in months <input type='number' name='months' min='4' max='120' value='{months}'></label> "
                 "<button>Update storage review</button></form><p><a href='/'>Back to Studio</a></p>"
                 f"<script>const token='{csrf}';"
-                """document.getElementById('share-apk').addEventListener('click', async () => {
+                """document.getElementById('describe-batch').addEventListener('click', async (event) => {
+                    const button=event.currentTarget, message=document.getElementById('describe-batch-message');
+                    button.disabled=true;
+                    let done=0;
+                    try {
+                        for (; done<5; done++) {
+                            message.textContent=` Analysing locally (${done}/5)…`;
+                            const response=await fetch('/phone-media/describe-next', {method:'POST',
+                                headers:{'X-Phone-Token':token}});
+                            if (!response.ok) { message.textContent=` Saved ${done}; local analysis unavailable.`; return; }
+                            const result=await response.json();
+                            if (!result.saved) break;
+                        }
+                        message.textContent=` Saved ${done} description(s). Reload to see updated progress.`;
+                    } catch (_) { message.textContent=` Saved ${done}; connection interrupted.`; }
+                    finally { button.disabled=false; }
+                });
+                document.getElementById('share-apk').addEventListener('click', async () => {
                     const info=document.getElementById('apk-info');
                     info.textContent='Preparing…';
                     const response=await fetch('/phone-media/share-apk', {method:'POST',
@@ -906,6 +930,39 @@ def make_router(content_root):
                                  root / '.Temporary' / 'Previews')
         except (OSError, ValueError, KeyError):
             raise HTTPException(400, 'Invalid preview bundle') from None
+
+    @router.post('/phone-media/describe-next')
+    def describe_next(request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        if not batch_lock.acquire(blocking=False):
+            raise HTTPException(409, 'Local batch already running')
+        try:
+            catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+            from .analysis import describe_preview
+            offset = 0
+            while True:
+                frames = catalogue.undescribed_previews('qwen3-vl:4b-instruct', limit=500, offset=offset)
+                for frame in frames:
+                    if not Path(frame['path']).is_file():
+                        continue
+                    try:
+                        result = describe_preview(frame['path'], root / '.Temporary' / 'Previews')
+                        description = result['description'].strip()
+                        if not description:
+                            raise RuntimeError('Empty model response')
+                        catalogue.save_frame_description(frame['device'], frame['volume'], frame['media_id'],
+                            frame['revision'], frame['sample_time'], description, 'qwen3-vl:4b-instruct')
+                        return {'saved': True}
+                    except (OSError, ValueError, RuntimeError):
+                        raise HTTPException(503, 'Local description unavailable') from None
+                if len(frames) < 500:
+                    break
+                offset += len(frames)
+            return {'saved': False}
+        finally:
+            batch_lock.release()
 
     @router.post('/phone-media/describe')
     def describe(body: Analyse, request: Request):
