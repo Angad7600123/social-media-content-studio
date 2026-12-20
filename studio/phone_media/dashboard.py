@@ -225,7 +225,7 @@ def make_router(content_root):
             for entry in paired_devices)
         held = sum(i['size'] for i in report['items'] if i['reason'] in
                    ('protected', 'review pending', 'uncertain date', 'unavailable',
-                    'held for project, offline access or unsupported media'))
+                    'held for project, offline access or unsupported media', 'held for unwanted-media review'))
         counts = {}
         for item in report['items']:
             counts[item['reason']] = counts.get(item['reason'], 0) + 1
@@ -242,9 +242,24 @@ def make_router(content_root):
                 query = urlencode({'q': q, 'profile': profile, 'usage': usage, 'months': months, 'page': target})
                 paging.append(f'<a href="/phone-media?{html.escape(query, quote=True)}">{label}</a>')
         return ("<!doctype html><meta name='viewport' content='width=device-width, initial-scale=1'>"
-                "<title>Phone Media</title><style>body{font:16px system-ui;max-width:900px;margin:2rem auto;"
-                "padding:0 1rem;color:#182339}li{padding:.7rem;border-bottom:1px solid #ddd}button{margin:.3rem}</style>"
-                "<h1>Phone Media</h1><p>Selected previews. Availability does not confirm the phone is connected. "
+                "<title>Phone Media</title><style>"
+                "*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;max-width:1120px;margin:0 auto;"
+                "padding:2rem 1.2rem 4rem;background:#f4f6fa;color:#182339}h1{font-size:2rem;margin:.3rem 0}"
+                "h2{margin-top:2rem}a{color:#285bb2}ul,ol{padding-left:1.4rem}li{padding:.8rem;"
+                "border-bottom:1px solid #dce2ed}button,input,select{font:inherit}button{margin:.25rem;"
+                "padding:.55rem .8rem;border:1px solid #cad4e5;border-radius:.55rem;background:#fff;"
+                "color:#243d72;cursor:pointer}button:hover{background:#eaf0fc}input,select{max-width:100%;"
+                "padding:.55rem;border:1px solid #cad4e5;border-radius:.5rem;background:#fff}"
+                "details{background:#fff;border:1px solid #dce2ed;border-radius:.75rem;padding:1rem;margin:1rem 0}"
+                "summary{cursor:pointer;font-weight:600}.overview{display:flex;gap:1rem;flex-wrap:wrap;margin:1rem 0}"
+                ".overview div{background:#fff;border:1px solid #dce2ed;border-radius:.75rem;padding:1rem;flex:1;min-width:180px}"
+                ".overview strong{display:block;font-size:1.35rem}img{max-width:100%;height:auto;border-radius:.5rem}"
+                "code{overflow-wrap:anywhere}form{margin:1.2rem 0}</style>"
+                "<h1>Phone Media</h1><p>Review your media and discover content locally.</p>"
+                f"<div class='overview'><div><strong>{len(report['items'])}</strong>Catalogue items</div>"
+                f"<div><strong>{held / 1024**3:.2f} GiB</strong>Held for review or protection</div>"
+                f"<div><strong>{len(paired_devices)}</strong>Paired devices</div></div>"
+                "<p>Selected previews. Availability does not confirm the phone is connected. "
                 "Marking an item unwanted records your choice and does not remove it.</p>"
                 "<p>Permission changes are reflected after the next successful automatic paired Camera sync. "
                 "Revoke the paired device here to hide its catalogue entries immediately.</p><ul>" +
@@ -254,7 +269,7 @@ def make_router(content_root):
                 "<a href='/phone-media/similar'>Similar previews</a> · "
                 "<a href='/phone-media/dates'>Browse by date</a> · "
                 "<a href='/phone-media/events'>Time groups</a></p>"
-                "<h2>One-time phone connection</h2><p>Start a connection only on your trusted private Wi-Fi.</p>"
+                "<details><summary>Phone connection and advanced settings</summary><p>Use a trusted private network.</p>"
                 "<input id='listen-address' placeholder='Laptop private IPv4, e.g. 192.168.1.2' size='35'>"
                 "<button type='button' id='start-preview'>Receive previews</button>"
                 "<button type='button' id='start-paired'>Start paired receiver</button>"
@@ -263,7 +278,7 @@ def make_router(content_root):
                 "<button type='button' id='enable-autostart'>Enable receiver when Studio starts</button>"
                 "<button type='button' id='disable-autostart'>Disable receiver startup</button>"
                 "<span id='autostart-info'></span>"
-                "<p>Paired devices</p><ul>" + (paired_items or '<li>None</li>') + "</ul>"
+                "<p>Paired devices</p><ul>" + (paired_items or '<li>None</li>') + "</ul></details>"
                 "<p><button type='button' id='start-editor'>Start private editor</button>"
                 "<button type='button' id='create-project'>Create private project</button>"
                 "<span id='editor-info'></span></p>"

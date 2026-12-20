@@ -7,6 +7,8 @@ import zipfile
 from pathlib import Path
 from .cache import clear_expired
 
+ALLOWED_FOLDERS = {'Selected', 'Camera', 'Other', 'Screenshots', 'Downloads', 'Messaging'}
+
 
 def import_bundle(catalogue, bundle_path, cache_path):
     cache = Path(cache_path).resolve()
@@ -22,7 +24,7 @@ def import_bundle(catalogue, bundle_path, cache_path):
         pending = []
         total = 0
         for item in items:
-            if item.get('folder') not in ('Selected', 'Camera', 'Other'):
+            if item.get('folder') not in ALLOWED_FOLDERS:
                 raise ValueError('Unexpected folder')
             for frame in item.get('frames', []):
                 path = frame['path']
@@ -43,7 +45,7 @@ def import_bundle(catalogue, bundle_path, cache_path):
         if current + total > 2 * 1024**3:
             raise ValueError('Preview cache limit reached')
         accepted = catalogue.ingest(manifest['device'], manifest['volume'], items,
-                                    {'Selected', 'Camera', 'Other'}, manifest['scan_id'])
+                                    ALLOWED_FOLDERS, manifest['scan_id'])
         for item, time, data in pending:
             destination = cache / (hashlib.sha256(data).hexdigest() + '.jpg')
             try:

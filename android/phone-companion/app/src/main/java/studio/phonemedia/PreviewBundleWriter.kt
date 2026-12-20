@@ -69,7 +69,13 @@ class PreviewBundleWriter(private val context: Context, private val deviceId: St
                         if (takenColumn >= 0 && !it.isNull(takenColumn)) taken = it.getLong(takenColumn)
                         if (pathColumn >= 0 && !it.isNull(pathColumn)) {
                             val relative = (it.getString(pathColumn) ?: "").trim('/').lowercase()
-                            folder = if (relative == "dcim/camera") "Camera" else "Other"
+                            folder = when {
+                                relative == "dcim/camera" -> "Camera"
+                                relative.split('/').any { it == "screenshots" } -> "Screenshots"
+                                relative.split('/').any { it == "download" || it == "downloads" } -> "Downloads"
+                                relative.split('/').any { it.contains("whatsapp") || it == "telegram" } -> "Messaging"
+                                else -> "Other"
+                            }
                         }
                     }
                 }
