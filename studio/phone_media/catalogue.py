@@ -623,6 +623,8 @@ class Catalogue:
                     reason = 'protected'
                 elif item['active'] or item['offline'] or item['unsupported']:
                     reason = 'held for project, offline access or unsupported media'
+                elif item['review'] == 'unwanted':
+                    reason = 'held for unwanted-media review'
                 elif item['review'] in ('pending', 'later') or item['review'] is None:
                     reason = 'review pending'
                 elif captured is None or captured > today:

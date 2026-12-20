@@ -567,12 +567,15 @@ def make_router(content_root):
                 }));</script>""")
 
     @router.get('/phone-media/candidates', response_class=HTMLResponse)
-    def candidates(profile: str = 'personal', use_feedback: bool = False):
+    def candidates(profile: str = 'personal', use_feedback: bool = False, offset: int = 0):
         from .analysis import technical_candidates
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
         if profile not in ('personal', 'business'):
             raise HTTPException(400, 'Choose personal or business')
-        items = technical_candidates(catalogue.search(limit=100), catalogue)
+        if offset < 0 or offset > 10_000_000:
+            raise HTTPException(400, 'Invalid page offset')
+        page = catalogue.search(limit=100, offset=offset)
+        items = technical_candidates(page, catalogue)
         preferences = catalogue.tag_preferences(profile)
         for item in items:
             tags = [tag.strip() for tag in item['tags'].split(',') if tag.strip()]
@@ -586,9 +589,14 @@ def make_router(content_root):
                        f"{html.escape(item['coverage'])} · sample {item['sample_time']:.1f}s"
                        f"<br>{html.escape(item['reason'])}</li>" for item in items)
         tag_rows = ''.join(f"<li>{html.escape(tag)} · {weight:+d}</li>" for tag, weight in preferences.items())
+        page_query = urlencode({'profile': profile, 'use_feedback': str(use_feedback).lower()})
+        navigation = (f"<a href='/phone-media/candidates?{page_query}&amp;offset={max(0, offset - 100)}'>Previous page</a> · " if offset else '')
+        if len(page) == 100:
+            navigation += f"<a href='/phone-media/candidates?{page_query}&amp;offset={offset + 100}'>Next page</a> · "
         return ("<!doctype html><meta name='viewport' content='width=device-width, initial-scale=1'>"
                 "<title>Technical suggestions</title><h1>Technical suggestions</h1>"
-                "<p>Based on exposure and edge detail in up to three preview frames for the first 100 items. "
+                f"<p>Based on exposure and edge detail in up to three preview frames for catalogue items {offset + 1}–{offset + len(page)}. "
+                "Scores are ordered within this page. "
                 "These scores do not measure creative or personal value.</p><ol>" +
                 (rows or '<li>No cached previews available.</li>') +
                 "</ol><h2>Feedback patterns</h2><p>Tags with at least two decisions are shown for "
@@ -596,9 +604,9 @@ def make_router(content_root):
                 "It does not trigger transfers.</p><ul>" +
                 (tag_rows or '<li>Not enough tagged feedback yet.</li>') +
                 f"</ul><p>Feedback adjustment is {'on for this view' if use_feedback else 'off'} · "
-                f"<a href='/phone-media/candidates?profile={html.escape(profile)}&amp;use_feedback={'false' if use_feedback else 'true'}'>"
+                f"<a href='/phone-media/candidates?profile={html.escape(profile)}&amp;offset={offset}&amp;use_feedback={'false' if use_feedback else 'true'}'>"
                 f"{'Show technical order' if use_feedback else 'Preview feedback-adjusted order'}</a></p>"
-                "<p><a href='/phone-media/candidates?profile=personal'>Personal</a> · "
+                f"<p>{navigation}<a href='/phone-media/candidates?profile=personal'>Personal</a> · "
                 "<a href='/phone-media/candidates?profile=business'>Business</a> · "
                 "<a href='/phone-media'>Back to Phone Media</a></p>")
 
