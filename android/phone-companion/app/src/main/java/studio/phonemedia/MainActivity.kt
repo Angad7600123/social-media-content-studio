@@ -5,6 +5,9 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
@@ -14,6 +17,8 @@ import android.provider.OpenableColumns
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.EditText
@@ -54,13 +59,14 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        actionBar?.hide()
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(36, 48, 36, 36)
             gravity = Gravity.CENTER_HORIZONTAL
         }
         status = TextView(this).apply {
-            text = "Choose photos and videos, then save a preview bundle. Originals stay on your phone."
+            text = "Choose photos or videos to get started."
             textSize = 18f
         }
         panel.addView(status)
@@ -238,9 +244,9 @@ class MainActivity : Activity() {
                 }
                 if (checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                     AlertDialog.Builder(this@MainActivity)
-                        .setMessage("Android requires media location permission to read original bytes. The app sends hashes to your paired laptop, not original files.")
+                        .setMessage("Android needs media access and permission to read original metadata. You can choose selected photos or videos. The app sends hashes, not originals.")
                         .setPositiveButton("Request permission") { _, _ ->
-                            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_MEDIA_LOCATION), 4)
+                            requestOriginalAccess()
                         }.setNegativeButton("Cancel", null).show()
                     return@setOnClickListener
                 }
@@ -363,9 +369,9 @@ class MainActivity : Activity() {
                 }
                 if (checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                     AlertDialog.Builder(this@MainActivity)
-                        .setMessage("Android requires media location permission to request original photo bytes including location metadata. Grant it only if you want to send the selected original.")
+                        .setMessage("Android needs media access and permission to read original metadata. Choose selected photos or videos to limit access. The selected original may include location metadata.")
                         .setPositiveButton("Request permission") { _, _ ->
-                            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_MEDIA_LOCATION), 4)
+                            requestOriginalAccess()
                         }.setNegativeButton("Cancel", null).show()
                     return@setOnClickListener
                 }
@@ -384,7 +390,124 @@ class MainActivity : Activity() {
                     }.setNegativeButton("Cancel", null).show()
             }
         })
-        setContentView(ScrollView(this).apply { addView(panel) })
+        showOrganizedLayout(panel, address, fingerprint, code, link != null)
+    }
+
+    private fun showOrganizedLayout(old: LinearLayout, address: EditText, fingerprint: EditText,
+                                    code: EditText, connectionOpen: Boolean) {
+        val dp: (Int) -> Int = { (it * resources.displayMetrics.density + 0.5f).toInt() }
+        val ink = Color.rgb(28, 37, 52)
+        val muted = Color.rgb(91, 104, 122)
+        val accent = Color.rgb(48, 82, 163)
+        fun shape(color: Int, radius: Int = 14): GradientDrawable = GradientDrawable().apply {
+            setColor(color); cornerRadius = dp(radius).toFloat()
+        }
+        val children = (0 until old.childCount).map { old.getChildAt(it) }
+        val buttons = children.filterIsInstance<Button>().associateBy { it.text.toString() }
+        old.removeAllViews()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(245, 247, 251))
+            setOnApplyWindowInsetsListener { view, insets ->
+                val bars = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.systemBars()) else null
+                @Suppress("DEPRECATION")
+                view.setPadding(0, bars?.top ?: insets.systemWindowInsetTop, 0, bars?.bottom ?: insets.systemWindowInsetBottom)
+                insets
+            }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(14))
+            setBackgroundColor(Color.WHITE)
+        }
+        header.addView(TextView(this).apply {
+            text = "Phone Media"; textSize = 23f; setTextColor(ink); setTypeface(null, Typeface.BOLD)
+        })
+        status.apply {
+            textSize = 14f; setTextColor(muted); setPadding(0, dp(5), 0, 0)
+            setLineSpacing(dp(2).toFloat(), 1f)
+        }
+        header.addView(status)
+        root.addView(header)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(24))
+        }
+        fun label(text: String, detail: String) {
+            content.addView(TextView(this).apply {
+                this.text = text; textSize = 18f; setTextColor(ink); setTypeface(null, Typeface.BOLD)
+                setPadding(dp(4), dp(6), dp(4), dp(2))
+            })
+            content.addView(TextView(this).apply {
+                this.text = detail; textSize = 13f; setTextColor(muted)
+                setPadding(dp(4), 0, dp(4), dp(12))
+            })
+        }
+        fun action(container: LinearLayout, name: String, primary: Boolean = false) {
+            val button = buttons[name] ?: error("Missing action: $name")
+            button.apply {
+                isAllCaps = false; textSize = 15f; minHeight = dp(48)
+                setTextColor(if (primary) Color.WHITE else ink)
+                background = shape(if (primary) accent else Color.WHITE)
+                setPadding(dp(14), dp(9), dp(14), dp(9))
+            }
+            container.addView(button, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        fun section(title: String, detail: String, open: Boolean = false, fill: (LinearLayout) -> Unit) {
+            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = if (open) View.VISIBLE else View.GONE }
+            val toggle = Button(this).apply {
+                isAllCaps = false; textSize = 15f; setTextColor(ink); gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                background = shape(Color.WHITE); minHeight = dp(56); setPadding(dp(14), dp(8), dp(14), dp(8))
+                text = (if (open) "−  " else "+  ") + title
+                contentDescription = "$title. $detail"
+                setOnClickListener {
+                    val expand = body.visibility != View.VISIBLE
+                    body.visibility = if (expand) View.VISIBLE else View.GONE
+                    text = (if (expand) "−  " else "+  ") + title
+                }
+            }
+            content.addView(toggle, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            body.addView(TextView(this).apply {
+                text = detail; textSize = 13f; setTextColor(muted); setPadding(dp(4), 0, dp(4), dp(8))
+            })
+            fill(body)
+            content.addView(body)
+        }
+        label("Selected media", "Choose what to share. Originals remain on your phone unless you explicitly send one.")
+        action(content, "Choose photos and videos", true)
+        action(content, "Send selected previews to laptop")
+        action(content, "Save preview bundle")
+        section("Connection setup", "Pair with your laptop or enter details for a one-time transfer.", connectionOpen) { body ->
+            for (field in listOf(address, fingerprint, code)) {
+                field.apply { textSize = 14f; setSingleLine(true); setTextColor(ink); setHintTextColor(muted) }
+                body.addView(field, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            }
+            action(body, "Pair for automatic previews")
+        }
+        section("Camera and automatic sync", "Camera access and background sync are optional.") { body ->
+            children.filterIsInstance<TextView>().filter { it !is Button && it !is EditText && it !== status }.forEach {
+                it.setTextColor(muted); it.textSize = 13f; body.addView(it)
+            }
+            action(body, "Find new Camera media")
+            action(body, "Enable automatic Camera previews")
+            action(body, "Stop automatic previews and unpair")
+            action(body, "Enable background Camera count")
+            action(body, "Stop background Camera count")
+        }
+        section("More file tools", "These actions require your selection and separate confirmation.") { body ->
+            action(body, "Send one selected original")
+            action(body, "Compare selected files by hash")
+            action(body, "Stop hash comparison")
+        }
+        root.addView(ScrollView(this).apply {
+            isFillViewport = true; isVerticalScrollBarEnabled = true; addView(content)
+        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        window.statusBarColor = Color.WHITE
+        window.navigationBarColor = Color.rgb(245, 247, 251)
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        setContentView(root)
+        root.requestApplyInsets()
     }
 
     @Deprecated("Legacy picker works across supported Android versions")
@@ -397,7 +520,7 @@ class MainActivity : Activity() {
             pendingCheckpoint = null
             data.clipData?.let { clips -> for (i in 0 until clips.itemCount) selected.add(clips.getItemAt(i).uri) }
             if (selected.isEmpty()) data.data?.let { selected.add(it) }
-            status.text = "${selected.size} items selected. Save a preview bundle when ready."
+            status.text = "${selected.size} item(s) selected. Send previews or save a bundle."
         } else if (requestCode == 2) {
             val destination = data.data ?: return
             val inputs = selected.toList()
@@ -426,6 +549,21 @@ class MainActivity : Activity() {
             "android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO")
         else arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
         requestPermissions(permissions, 3)
+    }
+
+    private fun requestOriginalAccess() {
+        val types = selected.mapNotNull { contentResolver.getType(it) }
+        val photos = types.isEmpty() || types.any { it.startsWith("image/") }
+        val videos = types.isEmpty() || types.any { it.startsWith("video/") }
+        val permissions = mutableListOf(android.Manifest.permission.ACCESS_MEDIA_LOCATION)
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (photos) permissions.add("android.permission.READ_MEDIA_IMAGES")
+            if (videos) permissions.add("android.permission.READ_MEDIA_VIDEO")
+            if (Build.VERSION.SDK_INT >= 34) permissions.add("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
+        } else {
+            permissions.add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        requestPermissions(permissions.toTypedArray(), 4)
     }
 
     private fun openPinned(host: String, pin: String, path: String): HttpsURLConnection =
