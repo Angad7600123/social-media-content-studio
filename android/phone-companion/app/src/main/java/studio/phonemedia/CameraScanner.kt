@@ -8,9 +8,12 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.util.UUID
+import java.security.MessageDigest
 
 object CameraScanner {
     data class Checkpoint(val version: String, val stamps: List<ScanStamp>)
@@ -26,7 +29,7 @@ object CameraScanner {
         if (Build.VERSION.SDK_INT >= 34 &&
             context.checkSelfPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED") == PackageManager.PERMISSION_GRANTED) return true
         if (Build.VERSION.SDK_INT >= 33)
-            return context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED &&
+            return context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
                 context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
         return context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     }
@@ -117,13 +120,28 @@ class CameraCountWorker(context: Context, params: WorkerParameters) : Worker(con
 }
 
 class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+    private fun selectedRevision(uri: Uri): String? {
+        MediaIdentity.revision(applicationContext, uri)?.let { return it }
+        return applicationContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val size = cursor.getColumnIndex(OpenableColumns.SIZE)
+            val modified = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            if (size < 0 || modified < 0 || cursor.isNull(size) || cursor.isNull(modified)) null
+            else "${cursor.getLong(modified)}-${cursor.getLong(size)}"
+        }
+    }
+
     override fun doWork(): Result {
+        val syncState = applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE)
+        fun note(message: String) { syncState.edit().putString("camera_sync_status", message).apply() }
         val connectivity = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
-        if (capabilities == null || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+        if (capabilities == null || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            note("Background sync is waiting for Wi-Fi.")
             return Result.retry()
+        }
         val cache = applicationContext.cacheDir
-        if (cache.usableSpace < 250_000_000L) return Result.retry()
+        if (cache.usableSpace < 250_000_000L) { note("Background sync needs more free phone storage."); return Result.retry() }
         cache.listFiles()?.forEach {
             if (it.name.startsWith("phone-preview-sync-") && it.name.endsWith(".zip") &&
                 it.canonicalFile.parentFile == cache.canonicalFile &&
@@ -131,8 +149,28 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
         }
         val temp = java.io.File.createTempFile("phone-preview-sync-", ".zip", cache)
         return try {
-            if (PairingStore.load(applicationContext) == null) return Result.failure()
+            if (PairingStore.load(applicationContext) == null) { note("Background sync needs a paired laptop."); return Result.failure() }
             if (isStopped) return Result.failure()
+            val selectedValue = inputData.getString("selected_uri")
+            if (selectedValue != null) {
+                val uri = Uri.parse(selectedValue)
+                if (uri.scheme != "content") return Result.failure()
+                val revision = selectedRevision(uri) ?: run { note("The selected item is unavailable or cannot be identified."); return Result.failure() }
+                val key = MessageDigest.getInstance("SHA-256")
+                    .digest((selectedValue + "\n" + revision).toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                val preferences = applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE)
+                if (preferences.getString("selected_sync_key", null) == key) { note("Selected-item preview is up to date."); return Result.success() }
+                val writer = PreviewBundleWriter(applicationContext, CameraScanner.deviceId(applicationContext))
+                temp.outputStream().use { writer.createBundle(it, listOf(uri)) { isStopped } }
+                if (isStopped || selectedRevision(uri) != revision) return Result.retry()
+                PairedClient.send(applicationContext, temp) { isStopped }
+                if (isStopped || selectedRevision(uri) != revision) return Result.retry()
+                check(preferences.edit().putString("selected_sync_key", key)
+                    .putLong("camera_last_sync_ms", System.currentTimeMillis()).commit())
+                note("Selected-item background preview synced.")
+                return Result.success()
+            }
             val scope = CameraScanner.scope(applicationContext)
             if (isStopped) return Result.failure()
             val refresh = PairedClient.reconcile(applicationContext, scope.ids.keys, scope.complete)
@@ -141,9 +179,9 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
             }
             applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
                 .putBoolean("camera_scope_complete", scope.complete).apply()
-            if (!CameraScanner.hasAccess(applicationContext)) return Result.success()
+            if (!CameraScanner.hasAccess(applicationContext)) { note("Camera access is unavailable. Choose access in the app."); return Result.success() }
             val (items, checkpoint) = CameraScanner.find(applicationContext)
-            if (items.isEmpty() || checkpoint == null) return Result.success()
+            if (items.isEmpty() || checkpoint == null) { note("No new permitted Camera items found."); return Result.success() }
             val writer = PreviewBundleWriter(applicationContext, CameraScanner.deviceId(applicationContext))
             temp.outputStream().use { writer.createBundle(it, items) { isStopped } }
             if (isStopped) return Result.failure()
@@ -153,8 +191,10 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
             applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
                 .putInt("camera_pending_count", 0)
                 .putLong("camera_last_sync_ms", System.currentTimeMillis()).apply()
+            note("Camera background previews synced.")
             Result.success()
         } catch (e: Exception) {
+            note("Background sync could not finish. Check the laptop receiver and Wi-Fi; Android will retry.")
             Result.retry()
         } finally { temp.delete() }
     }

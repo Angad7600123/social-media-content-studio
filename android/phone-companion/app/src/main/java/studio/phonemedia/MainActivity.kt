@@ -28,11 +28,13 @@ import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequest
+import androidx.work.Data
 import androidx.work.WorkManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
+import java.io.InputStream
 import java.net.URL
 import java.net.InetAddress
 import java.net.Inet4Address
@@ -66,7 +68,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
         }
         status = TextView(this).apply {
-            text = "Choose photos or videos to get started."
+            text = getSharedPreferences("phone_media", MODE_PRIVATE)
+                .getString("camera_sync_status", null) ?: "Choose photos or videos to get started."
             textSize = 18f
         }
         panel.addView(status)
@@ -120,6 +123,15 @@ class MainActivity : Activity() {
             }
         })
         panel.addView(Button(this).apply {
+            text = "Choose Camera access"
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity)
+                    .setMessage("Android will ask which photos and videos the app may access. Choose selected items to limit the Camera sync.")
+                    .setPositiveButton("Choose access") { _, _ -> requestMediaAccess() }
+                    .setNegativeButton("Cancel", null).show()
+            }
+        })
+        panel.addView(Button(this).apply {
             text = "Enable background Camera count"
             setOnClickListener {
                 if (!CameraScanner.hasAccess(this@MainActivity)) {
@@ -163,7 +175,23 @@ class MainActivity : Activity() {
                 fingerprint.setText(pinValue)
                 code.setText(codeValue)
                 status.text = "Connection details received. Choose the matching action below."
+                val mediaValue = link.getQueryParameter("u") ?: ""
+                if (mediaValue.matches(Regex("content://media/external_primary/(images|video)/media/[0-9]+"))) {
+                    selected.clear()
+                    selected.add(Uri.parse(mediaValue))
+                    status.text = "One item selected for this transfer. Review before sending."
+                }
             }
+        }
+        savedInstanceState?.getStringArrayList("selected_uris")?.let { values ->
+            selected.clear()
+            selected.addAll(values.map(Uri::parse))
+            val revisions = savedInstanceState.getStringArrayList("selected_revisions")
+            selectedRevisions.clear()
+            selected.forEachIndexed { index, uri ->
+                revisions?.getOrNull(index)?.takeIf { it.isNotEmpty() }?.let { selectedRevisions[uri] = it }
+            }
+            if (selected.isNotEmpty()) status.text = "${selected.size} item(s) selected. Send previews or save a bundle."
         }
         panel.addView(address)
         panel.addView(fingerprint)
@@ -218,9 +246,53 @@ class MainActivity : Activity() {
             }
         })
         panel.addView(Button(this).apply {
+            text = "Sync selected item in background"
+            setOnClickListener {
+                if (selected.size != 1) { status.text = "Choose exactly one item for selected background sync."; return@setOnClickListener }
+                val uri = selected.single()
+                if (try { PairingStore.load(this@MainActivity) == null } catch (_: Exception) { true }) {
+                    status.text = "Pair with the laptop first."; return@setOnClickListener
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setMessage("Sync previews of this one selected item to the paired laptop while charging on unmetered Wi-Fi? Its original stays on the phone.")
+                    .setPositiveButton("Enable") { _, _ ->
+                        try {
+                            pauseSelectedSync()
+                            val alreadyGranted = contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+                            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            check(getSharedPreferences("phone_media", MODE_PRIVATE).edit()
+                                .putString("selected_sync_uri", uri.toString())
+                                .putBoolean("selected_sync_owns_grant", !alreadyGranted).remove("selected_sync_key").commit())
+                            val constraints = Constraints.Builder().setRequiresCharging(true)
+                                .setRequiredNetworkType(NetworkType.UNMETERED).build()
+                            val work = PeriodicWorkRequest.Builder(CameraSyncWorker::class.java, 6, TimeUnit.HOURS)
+                                .setInputData(Data.Builder().putString("selected_uri", uri.toString()).build())
+                                .setConstraints(constraints).build()
+                            WorkManager.getInstance(this@MainActivity).enqueueUniquePeriodicWork(
+                                "phone-media-selected-sync", ExistingPeriodicWorkPolicy.UPDATE, work)
+                            status.text = "Selected-item background previews enabled. Timing depends on Android."
+                        } catch (_: Exception) {
+                            pauseSelectedSync()
+                            status.text = "Could not enable ongoing access to this selection. Choose it again."
+                        }
+                    }.setNegativeButton("Cancel", null).show()
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "Pause automatic previews"
+            setOnClickListener {
+                WorkManager.getInstance(this@MainActivity).cancelUniqueWork("phone-media-camera-sync")
+                pauseSelectedSync()
+                getSharedPreferences("phone_media", MODE_PRIVATE).edit()
+                    .putString("camera_sync_status", "Automatic previews are paused.").apply()
+                status.text = "Automatic Camera previews paused. The laptop remains paired."
+            }
+        })
+        panel.addView(Button(this).apply {
             text = "Stop automatic previews and unpair"
             setOnClickListener {
                 WorkManager.getInstance(this@MainActivity).cancelUniqueWork("phone-media-camera-sync")
+                pauseSelectedSync()
                 status.text = "Removing pairing…"
                 Thread {
                     val remote = try { PairedClient.unpair(this@MainActivity) } catch (e: Exception) {
@@ -268,7 +340,7 @@ class MainActivity : Activity() {
                                         ?: error("Original media unavailable")
                                     val original = MediaStore.setRequireOriginal(media)
                                     val digest = MessageDigest.getInstance("SHA-256")
-                                    contentResolver.openInputStream(original)?.use { input ->
+                                    openOriginalStream(original)?.use { input ->
                                         val buffer = ByteArray(1024 * 1024)
                                         while (true) {
                                             if (hashingCancelled) error("Stopped")
@@ -383,14 +455,28 @@ class MainActivity : Activity() {
                             try {
                                 sendOriginal(host, pin, token, uri, revision)
                                 runOnUiThread { code.setText(""); status.text = "Selected original sent. The phone copy is unchanged." }
+                            } catch (e: OriginalTransferException) {
+                                runOnUiThread {
+                                    status.text = if (e.failureType == "SecurityException")
+                                        "Android denied access during ${e.stage}. Check photo and video access, then select the item again."
+                                    else "Original transfer failed during ${e.stage} (${e.failureType}). Check access and try again."
+                                }
                             } catch (e: Exception) {
-                                runOnUiThread { status.text = "Original transfer failed. The original may be unavailable or the selection may have changed." }
+                                runOnUiThread { status.text = "Original transfer failed (${e.javaClass.simpleName}). Check access and try again." }
                             }
                         }.start()
                     }.setNegativeButton("Cancel", null).show()
             }
         })
         showOrganizedLayout(panel, address, fingerprint, code, link != null)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        if (pendingCheckpoint == null) {
+            outState.putStringArrayList("selected_uris", ArrayList(selected.map { it.toString() }))
+            outState.putStringArrayList("selected_revisions", ArrayList(selected.map { selectedRevisions[it] ?: "" }))
+        }
+        super.onSaveInstanceState(outState)
     }
 
     private fun showOrganizedLayout(old: LinearLayout, address: EditText, fingerprint: EditText,
@@ -489,7 +575,10 @@ class MainActivity : Activity() {
                 it.setTextColor(muted); it.textSize = 13f; body.addView(it)
             }
             action(body, "Find new Camera media")
+            action(body, "Choose Camera access")
             action(body, "Enable automatic Camera previews")
+            action(body, "Sync selected item in background")
+            action(body, "Pause automatic previews")
             action(body, "Stop automatic previews and unpair")
             action(body, "Enable background Camera count")
             action(body, "Stop background Camera count")
@@ -566,8 +655,26 @@ class MainActivity : Activity() {
         requestPermissions(permissions.toTypedArray(), 4)
     }
 
+    private fun pauseSelectedSync() {
+        WorkManager.getInstance(this).cancelUniqueWork("phone-media-selected-sync")
+        val prefs = getSharedPreferences("phone_media", MODE_PRIVATE)
+        val previous = prefs.getString("selected_sync_uri", null)
+        if (previous != null && prefs.getBoolean("selected_sync_owns_grant", false)) {
+            try { contentResolver.releasePersistableUriPermission(Uri.parse(previous), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            catch (_: SecurityException) { }
+        }
+        prefs.edit().remove("selected_sync_uri").remove("selected_sync_owns_grant").remove("selected_sync_key").apply()
+    }
+
     private fun openPinned(host: String, pin: String, path: String): HttpsURLConnection =
         PinnedConnection.openPinned(host, pin, path)
+
+    private fun openOriginalStream(original: Uri): InputStream? {
+        if (Build.VERSION.SDK_INT < 31) return contentResolver.openInputStream(original)
+        val options = Bundle().apply { putBoolean(MediaStore.EXTRA_ACCEPT_ORIGINAL_MEDIA_FORMAT, true) }
+        val mime = contentResolver.getType(original) ?: "application/octet-stream"
+        return contentResolver.openTypedAssetFileDescriptor(original, mime, options)?.createInputStream()
+    }
 
     private fun sendBundle(host: String, pin: String, token: String, file: java.io.File) {
         require(file.length() in 1L..100_000_000L)
@@ -582,13 +689,18 @@ class MainActivity : Activity() {
         } finally { connection.disconnect() }
     }
 
+    private class OriginalTransferException(val stage: String, val failureType: String, cause: Exception) : Exception(cause)
+
     private fun sendOriginal(host: String, pin: String, token: String, selectedUri: Uri, revision: String) {
+        var stage = "identity verification"
+        try {
         require(MediaIdentity.revision(this, selectedUri) == revision)
         val mediaUri = MediaIdentity.mediaUri(this, selectedUri) ?: error("Original media unavailable")
         val original = MediaStore.setRequireOriginal(mediaUri)
         val digest = MessageDigest.getInstance("SHA-256")
         var length = 0L
-        contentResolver.openInputStream(original)?.use { input ->
+        stage = "opening the original format"
+        openOriginalStream(original)?.use { input ->
             val buffer = ByteArray(1024 * 1024)
             while (true) {
                 val n = input.read(buffer)
@@ -599,9 +711,11 @@ class MainActivity : Activity() {
             }
         } ?: error("Cannot open original")
         require(length > 0)
+        stage = "revision verification"
         require(MediaIdentity.revision(this, selectedUri) == revision)
         val checksum = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
         val identity = MediaIdentity.assetId(this, selectedUri)
+        stage = "secure connection"
         val connection = openPinned(host, pin, "/original")
         try {
             connection.setFixedLengthStreamingMode(length)
@@ -611,13 +725,16 @@ class MainActivity : Activity() {
             connection.setRequestProperty("X-Media-Id", identity)
             connection.setRequestProperty("X-Revision", revision)
             connection.setRequestProperty("X-Original-SHA256", checksum)
+            stage = "sending original bytes"
             connection.outputStream.use { output ->
-                contentResolver.openInputStream(original)?.use { input -> input.copyTo(output) }
+                openOriginalStream(original)?.use { input -> input.copyTo(output) }
                     ?: error("Cannot reopen original")
             }
+            stage = "receiver confirmation"
             if (connection.responseCode != 200) error("Original transfer rejected")
             connection.inputStream.close()
         } finally { connection.disconnect() }
+        } catch (e: Exception) { throw OriginalTransferException(stage, e.javaClass.simpleName, e) }
     }
 
     private fun createBundle(output: OutputStream, inputs: List<Uri>) {
