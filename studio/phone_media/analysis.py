@@ -119,6 +119,9 @@ def review_suggestions(items, catalogue):
             continue
         if not (item.get('mime') or '').startswith('image/'):
             continue
+        reasons = []
+        if item.get('folder') == 'Screenshots':
+            reasons.append('Screenshot folder. Review its contents; it may contain important information.')
         frames = catalogue.frames(item['device'], item['volume'], item['media_id'])
         if not frames:
             continue
@@ -126,7 +129,6 @@ def review_suggestions(items, catalogue):
             values = analyse_preview(frames[0]['path'])
         except ValueError:
             continue
-        reasons = []
         if values['brightness'] < 5:
             reasons.append('Very dark preview. It may be intentional.')
         if values['sharpness'] < 5:
