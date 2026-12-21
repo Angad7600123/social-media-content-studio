@@ -13,7 +13,7 @@ _inference_lock = threading.Lock()
 
 
 def _check_resources(cache_root, minimum_available=2 * 1024**3):
-    if os.name == 'nt':
+    if os.name == 'nt' and minimum_available > 0:
         import ctypes
         class MemoryStatus(ctypes.Structure):
             _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong),

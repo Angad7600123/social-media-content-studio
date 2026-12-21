@@ -888,6 +888,46 @@ def make_router(content_root):
                 "<a href='/phone-media/candidates?profile=business'>Business</a> · "
                 "<a href='/phone-media'>Back to Phone Media</a></p>")
 
+    @router.get('/phone-media/usb-review/progress')
+    def usb_review_progress():
+        from contextlib import closing
+        import sqlite3
+        database = root / 'Metadata' / 'usb-review.sqlite'
+        if not database.is_file():
+            return {'state': 'not started'}
+        with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            current = db.execute('SELECT state,indexed,skipped,updated,message FROM run_status WHERE id=1').fetchone()
+            if not current:
+                return {'state': 'not started'}
+            row = db.execute('''SELECT COUNT(*) AS total,
+                COALESCE(SUM(state='analysed'),0) AS analysed,COALESCE(SUM(state='pending'),0) AS pending,
+                COALESCE(SUM(state='unavailable'),0) AS unavailable,
+                COALESCE(SUM(state='analysed' AND mime LIKE 'image/%'),0) AS photos,
+                COALESCE(SUM(state='analysed' AND mime LIKE 'video/%'),0) AS videos,
+                COALESCE(SUM(state='analysed' AND (category IN ('document','screen') OR issues!='[]')),0) AS flagged
+                FROM items''').fetchone()
+            values = dict(row)
+        now = int(time.time())
+        values.update({'state': current['state'], 'message': current['message'], 'indexed': current['indexed'],
+                       'skipped': current['skipped'], 'updated': current['updated'], 'eta_seconds': None})
+        values['processed'] = values['analysed'] + values['unavailable']
+        values['percent'] = round(100 * values['processed'] / values['total'], 2) if values['total'] else 0
+        progress = root / 'Metadata' / 'usb-progress.sqlite'
+        if current['state'] == 'analysing' and now - current['updated'] < 300 and progress.is_file():
+            try:
+                with closing(sqlite3.connect(progress.resolve().as_uri() + '?mode=ro', uri=True, timeout=3)) as db:
+                    samples = db.execute('''SELECT recorded,analysed FROM samples WHERE recorded>=?
+                        ORDER BY recorded''', (now - 1800,)).fetchall()
+                if len(samples) >= 2:
+                    elapsed = samples[-1][0] - samples[0][0]
+                    completed = samples[-1][1] - samples[0][1]
+                    if elapsed >= 30 and completed >= 2:
+                        values['eta_seconds'] = int(values['pending'] * elapsed / completed)
+            except (OSError, sqlite3.Error):
+                pass
+        return values
+
     @router.get('/phone-media/usb-review', response_class=HTMLResponse)
     def usb_review(view: str = 'flagged', offset: int = 0):
         if view not in ('flagged', 'all', 'documents', 'screens', 'quality', 'unavailable') or not 0 <= offset <= 10000000:
@@ -908,7 +948,7 @@ def make_router(content_root):
             current = db.execute('SELECT state,indexed,skipped,updated,message FROM run_status WHERE id=1').fetchone()
             counts = {r['state']: r['count'] for r in db.execute('SELECT state,COUNT(*) AS count FROM items GROUP BY state')}
             items = [dict(r) for r in db.execute(f'''SELECT device,media_id,revision,android_id,name,folder_path,mime,
-                category,issues,samples FROM items WHERE state=? AND {query}
+                category,issues,samples,error FROM items WHERE state=? AND {query}
                 ORDER BY added DESC,android_id DESC LIMIT 101 OFFSET ?''', (item_state, offset))]
         if current:
             updated = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(current['updated']))
@@ -922,9 +962,10 @@ def make_router(content_root):
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
         for item in items[:100]:
             if item_state == 'unavailable':
+                reason = ('The local AI could not assess the preview.' if item['error'] == 'AI could not assess the sampled preview'
+                          else 'Preview could not be generated or the file changed. It may be unsupported, incomplete or inaccessible.')
                 rows.append(f"<li>{html.escape(item['name'])} · {html.escape(item['folder_path'])}<br>"
-                    'Preview could not be generated or the file changed. It may be unsupported, incomplete or inaccessible; '
-                    'the AI has not assessed it.</li>')
+                    f'{html.escape(reason)} The AI has not assessed it.</li>')
                 continue
             issues = json.loads(item['issues'] or '[]')
             samples = json.loads(item['samples'] or '[]')
@@ -951,13 +992,48 @@ def make_router(content_root):
         if len(items) > 100:
             navigation += f"<a href='/phone-media/usb-review?view={view}&amp;offset={offset+100}'>Next</a> · "
         return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
-                "<title>USB AI review</title><h1>USB AI review</h1><p>" + progress + "</p>"
+                "<title>USB AI review</title><style>body{font:16px/1.5 system-ui;max-width:1000px;margin:auto;padding:1.5rem}"
+                "progress{width:min(100%,680px);height:1.5rem}li{margin:1rem 0}button{font:inherit;padding:.6rem}</style>"
+                "<h1>USB AI review</h1><section aria-label='Review progress'><p id='usb-progress'>" + progress + "</p>"
+                "<progress id='usb-bar' max='100' value='0' aria-label='Items processed'></progress>"
+                "<p id='usb-eta'>Calculating an estimate from recent progress…</p></section>"
                 "<p>AI flags are suggestions, not deletion decisions. Documents and screenshots may be important. "
                 "Video results cover sampled moments only. The MediaStore index can omit hidden or protected folders.</p>"
                 f"<p>{links}</p><button id='usb-stop' type='button'>Stop after current item</button><span id='usb-message'></span>"
                 '<ul>' + (''.join(rows) or '<li>No matching analysed media yet.</li>') + '</ul><p>' + navigation +
                 "<a href='/phone-media'>Back to Phone Media</a></p>" + f"<script>const token='{csrf}';" +
-                """document.getElementById('usb-stop').addEventListener('click',async()=>{
+                """function showDuration(seconds){
+                    const minutes=Math.max(1,Math.ceil(seconds/60));
+                    if(minutes<60)return `${minutes} min`;
+                    const hours=minutes/60;
+                    return hours<48?`${hours.toFixed(1)} hours`:`${(hours/24).toFixed(1)} days`;
+                }
+                async function updateProgress(){
+                    try{
+                        const response=await fetch('/phone-media/usb-review/progress',{cache:'no-store'});
+                        if(!response.ok)throw new Error('unavailable');
+                        const p=await response.json();
+                        if(p.state==='not started')return;
+                        const age=Math.max(0,Math.floor(Date.now()/1000-p.updated));
+                        document.getElementById('usb-bar').value=p.percent;
+                        document.getElementById('usb-progress').textContent=
+                            `${p.state}: ${p.processed} of ${p.total} processed (${p.percent}%). `+
+                            `${p.analysed} analysed (${p.photos} photos, ${p.videos} videos); `+
+                            `${p.flagged} flagged for review; ${p.pending} pending; ${p.unavailable} unavailable. `+
+                            `${p.message||''} Last update ${age}s ago.`;
+                        const eta=document.getElementById('usb-eta');
+                        if(p.state==='complete')eta.textContent='Review completed for the indexed items.';
+                        else if(p.state==='paused')eta.textContent='Remaining time unavailable while the review is paused.';
+                        else if(age>=300)eta.textContent='Worker status is stale; remaining time is unavailable.';
+                        else if(p.state==='waiting')eta.textContent='Remaining time unavailable while the review is waiting.';
+                        else if(p.state==='indexing')eta.textContent='Finding files; remaining time is not yet available.';
+                        else if(p.eta_seconds!==null)eta.textContent=`Estimated remaining time: ${showDuration(p.eta_seconds)} at the recent pace. This can change considerably.`;
+                        else eta.textContent='Calculating an estimate; more completed items are needed.';
+                    }catch(_){document.getElementById('usb-eta').textContent='Live status unavailable; refresh to retry.';}
+                    finally{setTimeout(updateProgress,10000)}
+                }
+                updateProgress();
+                document.getElementById('usb-stop').addEventListener('click',async()=>{
                     const r=await fetch('/phone-media/usb-review/stop',{method:'POST',headers:{'X-Phone-Token':token}});
                     document.getElementById('usb-message').textContent=r.ok?' Stop requested.':' Could not stop.';
                 });</script>""")
