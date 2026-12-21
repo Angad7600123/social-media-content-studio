@@ -20,7 +20,8 @@ def stage_original(source, expected_sha256, staging, extension=None):
         raise ValueError('Invalid file extension')
     target = staging / (expected + suffix)
     if target.exists():
-        if target.is_symlink() or not target.is_file() or digest_file(target) != expected:
+        if (target.is_symlink() or not target.is_file() or digest_file(target) != expected
+                or digest_file(source) != expected):
             raise ValueError('Existing staged file does not match')
         return {'path': str(target), 'sha256': expected, 'existing': True}
     if shutil.disk_usage(staging).free < source.stat().st_size * 2:
