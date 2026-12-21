@@ -279,7 +279,8 @@ def make_router(content_root):
                                           f"<figcaption>Requested at {frame['sample_time']:.1f}s</figcaption></figure>")
                     preview += '<details><summary>Sampled frames</summary><p>Samples may miss moments between frames.</p>' + ''.join(all_frames) + '</details>'
             else:
-                preview = '<p>Preview unavailable or expired. You can request this item’s preview from the phone.</p>'
+                preview = ('<p>Preview unavailable or expired. You can request this item’s preview from the phone.</p>'
+                           if item['volume'] == 'selection' else '<p>Preview unavailable or expired for this USB-only file.</p>')
             attributes = ' '.join(f'data-{key}="{html.escape(str(item[key]), quote=True)}"'
                                   for key in ('device', 'volume', 'media_id', 'revision'))
             buttons = ''.join(f'<button type="button" data-decision="{decision}">{label}</button> '
@@ -295,9 +296,12 @@ def make_router(content_root):
                         '<button type="button" data-feedback="business">Business candidate</button> '
                         '<button type="button" data-skip="personal">Skip for personal</button> '
                         '<button type="button" data-skip="business">Skip for business</button> ')
-            buttons += '<button type="button" data-receive="1">Receive this original</button> '
-            buttons += '<button type="button" data-request-original="1">Request this original remotely</button> '
-            buttons += '<button type="button" data-request-preview="1">Request preview from phone</button> '
+            if item['volume'] == 'selection':
+                buttons += '<button type="button" data-receive="1">Receive this original</button> '
+                buttons += '<button type="button" data-request-original="1">Request this original remotely</button> '
+                buttons += '<button type="button" data-request-preview="1">Request preview from phone</button> '
+            else:
+                buttons += '<span>USB-only file; remote original requests are not available for it.</span> '
             buttons += '<button type="button" data-prepare="1">Prepare for private edit</button> '
             if item['studio_media_id'] or item['photo_path']:
                 buttons += '<button type="button" data-clean-stage="1">Clear verified staging copy</button> '
@@ -434,6 +438,7 @@ def make_router(content_root):
                 (scope_summary or '<li>No Camera scope check recorded.</li>') + "</ul>"
                 "<p><a href='/phone-media/candidates'>Technical suggestions</a> · "
                 "<a href='/phone-media/review-suggestions'>Media review</a> · "
+                "<a href='/phone-media/usb-review'>USB AI review</a> · "
                 "<a href='/phone-media/similar'>Similar previews</a> · "
                 "<a href='/phone-media/dates'>Browse by date</a> · "
                 "<a href='/phone-media/events'>Time groups</a></p>"
@@ -882,6 +887,92 @@ def make_router(content_root):
                 f"<p>{navigation}<a href='/phone-media/candidates?profile=personal'>Personal</a> · "
                 "<a href='/phone-media/candidates?profile=business'>Business</a> · "
                 "<a href='/phone-media'>Back to Phone Media</a></p>")
+
+    @router.get('/phone-media/usb-review', response_class=HTMLResponse)
+    def usb_review(view: str = 'flagged', offset: int = 0):
+        if view not in ('flagged', 'all', 'documents', 'screens', 'quality', 'unavailable') or not 0 <= offset <= 10000000:
+            raise HTTPException(400, 'Invalid review selection')
+        from contextlib import closing
+        import sqlite3
+        database = root / 'Metadata' / 'usb-review.sqlite'
+        if not database.is_file():
+            return '<h1>USB AI review</h1><p>No USB review has been started.</p><a href="/phone-media">Back</a>'
+        query = {
+            'all': '1=1', 'flagged': "(category IN ('document','screen') OR issues != '[]')",
+            'documents': "category='document'", 'screens': "category='screen'", 'quality': "issues != '[]'",
+            'unavailable': '1=1'
+        }[view]
+        item_state = 'unavailable' if view == 'unavailable' else 'analysed'
+        with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            current = db.execute('SELECT state,indexed,skipped,updated,message FROM run_status WHERE id=1').fetchone()
+            counts = {r['state']: r['count'] for r in db.execute('SELECT state,COUNT(*) AS count FROM items GROUP BY state')}
+            items = [dict(r) for r in db.execute(f'''SELECT device,media_id,revision,android_id,name,folder_path,mime,
+                category,issues,samples FROM items WHERE state=? AND {query}
+                ORDER BY added DESC,android_id DESC LIMIT 101 OFFSET ?''', (item_state, offset))]
+        if current:
+            updated = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(current['updated']))
+            progress = (f"Status: {html.escape(current['state'])}; indexed {current['indexed']}; "
+                        f"analysed {counts.get('analysed', 0)}; pending {counts.get('pending', 0)}; "
+                        f"unavailable {counts.get('unavailable', 0)}; metadata rows skipped {current['skipped']}. "
+                        f"Last update {updated}. {html.escape(current['message'])}")
+        else:
+            progress = 'No review status recorded.'
+        rows = []
+        catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        for item in items[:100]:
+            if item_state == 'unavailable':
+                rows.append(f"<li>{html.escape(item['name'])} · {html.escape(item['folder_path'])}<br>"
+                    'Preview could not be generated or the file changed. It may be unsupported, incomplete or inaccessible; '
+                    'the AI has not assessed it.</li>')
+                continue
+            issues = json.loads(item['issues'] or '[]')
+            samples = json.loads(item['samples'] or '[]')
+            tags = ', '.join(issues) if issues else 'No obvious quality issue flagged'
+            if item['category'] in ('document', 'screen'):
+                tags += '; may contain important information'
+            search = urlencode({'q': item['name']})
+            volume = 'selection' if item['android_id'] >= 0 else 'usb-path'
+            available = catalogue.frames(item['device'], volume, item['media_id'])
+            if available:
+                frame_query = urlencode({'device': item['device'], 'volume': volume, 'media_id': item['media_id'],
+                                         'sample_time': available[0]['sample_time']})
+                preview = f"<img loading='lazy' width='160' src='/phone-media/frame?{html.escape(frame_query, quote=True)}' alt='Sampled preview'><br>"
+            else:
+                preview = 'Preview expired or unavailable.<br>'
+            rows.append(f"<li>{preview}<a href='/phone-media?{html.escape(search, quote=True)}'>{html.escape(item['name'])}</a> "
+                f"· {html.escape(item['folder_path'])}<br>AI category: {html.escape(item['category'])}; "
+                f"{html.escape(tags)}. {len(samples)} sampled frame(s).</li>")
+        links = ' · '.join(f"<a href='/phone-media/usb-review?view={v}'>{label}</a>" for v, label in
+                         [('flagged','Flagged for review'),('all','All analysed'),('documents','Documents'),
+                          ('screens','Screenshots and screens'),('quality','Possible quality issues'),
+                          ('unavailable','Could not analyse')])
+        navigation = (f"<a href='/phone-media/usb-review?view={view}&amp;offset={max(0,offset-100)}'>Previous</a> · " if offset else '')
+        if len(items) > 100:
+            navigation += f"<a href='/phone-media/usb-review?view={view}&amp;offset={offset+100}'>Next</a> · "
+        return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>USB AI review</title><h1>USB AI review</h1><p>" + progress + "</p>"
+                "<p>AI flags are suggestions, not deletion decisions. Documents and screenshots may be important. "
+                "Video results cover sampled moments only. The MediaStore index can omit hidden or protected folders.</p>"
+                f"<p>{links}</p><button id='usb-stop' type='button'>Stop after current item</button><span id='usb-message'></span>"
+                '<ul>' + (''.join(rows) or '<li>No matching analysed media yet.</li>') + '</ul><p>' + navigation +
+                "<a href='/phone-media'>Back to Phone Media</a></p>" + f"<script>const token='{csrf}';" +
+                """document.getElementById('usb-stop').addEventListener('click',async()=>{
+                    const r=await fetch('/phone-media/usb-review/stop',{method:'POST',headers:{'X-Phone-Token':token}});
+                    document.getElementById('usb-message').textContent=r.ok?' Stop requested.':' Could not stop.';
+                });</script>""")
+
+    @router.post('/phone-media/usb-review/stop')
+    def stop_usb_review(request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        marker = root / 'Metadata' / 'usb-review.stop'
+        if marker.is_symlink():
+            raise HTTPException(409, 'Invalid stop marker')
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        return {'stopping': True}
 
     @router.get('/phone-media/ai-groups', response_class=HTMLResponse)
     def ai_groups(category: str = 'document', offset: int = 0):

@@ -12,7 +12,7 @@ import cv2
 _inference_lock = threading.Lock()
 
 
-def _check_resources(cache_root):
+def _check_resources(cache_root, minimum_available=2 * 1024**3):
     if os.name == 'nt':
         import ctypes
         class MemoryStatus(ctypes.Structure):
@@ -25,7 +25,7 @@ def _check_resources(cache_root):
         status.length = ctypes.sizeof(status)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
             raise RuntimeError('Available memory cannot be checked')
-        if status.available_physical < 2 * 1024**3:
+        if status.available_physical < minimum_available:
             raise RuntimeError('Not enough available memory for local vision analysis')
     main_root = Path(os.environ.get('STUDIO_ROOT', r'C:\Users\singh\Documents\n8n\studio-data'))
     phone_root = Path(cache_root).resolve().parent.parent
@@ -145,7 +145,7 @@ def review_suggestions(items, catalogue):
     return suggestions
 
 
-def _local_vision(path, cache_root, prompt, schema=None, max_tokens=100):
+def _local_vision(path, cache_root, prompt, schema=None, max_tokens=100, minimum_available=2 * 1024**3):
     """Run bounded vision inference against a cached preview on the local endpoint."""
     root = Path(cache_root).resolve(strict=True)
     source = Path(path).resolve(strict=True)
@@ -153,7 +153,7 @@ def _local_vision(path, cache_root, prompt, schema=None, max_tokens=100):
         raise ValueError('Select a JPEG from the phone preview cache')
     if source.stat().st_size > 5_000_000:
         raise ValueError('Preview too large')
-    _check_resources(root)
+    _check_resources(root, minimum_available=minimum_available)
     request = {
         'model': 'qwen3-vl:4b-instruct', 'stream': False,
         'prompt': prompt,
