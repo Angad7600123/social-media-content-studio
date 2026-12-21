@@ -501,9 +501,15 @@ def run(retry_unavailable=False):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Review USB media locally, without copying originals')
+    parser = argparse.ArgumentParser(description='Review phone media locally, without copying originals')
     parser.add_argument('--retry-unavailable', action='store_true')
+    parser.add_argument('--paired', action='store_true', help='Resume saved work from paired wireless previews')
+    parser.add_argument('--reinstalled-device', help='Explicitly link an already paired reinstall to the sole saved review')
     args = parser.parse_args()
+    if args.paired and args.retry_unavailable:
+        parser.error('--retry-unavailable is available for USB review only')
+    if args.reinstalled_device and not args.paired:
+        parser.error('--reinstalled-device requires --paired')
     import msvcrt
     DB.parent.mkdir(parents=True, exist_ok=True)
     with (DB.parent / 'usb-review.lock').open('a+b') as lock:
@@ -511,11 +517,15 @@ if __name__ == '__main__':
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
-            raise SystemExit('USB review is already running')
+            raise SystemExit('Phone review is already running')
         try:
             if STOP.is_symlink(): raise RuntimeError('Invalid stop marker')
             STOP.unlink(missing_ok=True)
-            run(retry_unavailable=args.retry_unavailable)
+            if args.paired:
+                from .wireless_review import run as run_paired
+                run_paired(reinstalled_device=args.reinstalled_device)
+            else:
+                run(retry_unavailable=args.retry_unavailable)
         finally:
             lock.seek(0)
             msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
