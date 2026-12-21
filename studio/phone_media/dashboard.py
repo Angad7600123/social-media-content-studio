@@ -362,35 +362,82 @@ def make_router(content_root):
             for entry in scope_status)
         from .paired_receiver import PairedStore
         from .remote_work import RemoteWork
+        from .ui_shell import BASE_CSS, render_nav, time_ago
+        import sqlite3
+        from contextlib import closing
         paired_devices = PairedStore(root).devices()
         remote_work = RemoteWork(root)
-        def last_check_label(device):
-            checked = remote_work.last_check(device)
-            return time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(checked)) if checked else 'Not yet checked'
-        def request_counts(device):
-            counts = remote_work.counts(device)
-            return f"{counts['pending']} queued · {counts['completed']} completed recently · {counts['expired']} expired"
-        paired_items = ''.join(
-            f'<li><code>{html.escape(entry["device"])}</code> '
-            f'<span>Last laptop request check: {last_check_label(entry["device"])}</span> '
-            f'<span>Requests: {request_counts(entry["device"])}</span> '
-            f'<button type="button" data-request-scan="{html.escape(entry["device"], quote=True)}">Request Camera preview scan</button> '
-            '<p>Select folders for a new preview scan (all excluded initially): ' +
-            ''.join(f'<label><input type="checkbox" data-scan-folder="{folder}"> {folder}</label> '
-                    for folder in ('Camera', 'Screenshots', 'Downloads', 'Messaging', 'Other')) +
-            '</p><p>Other can include private albums. Only media visible in Android\'s primary MediaStore is included; '
-            'this new scan has not yet been verified on the phone.</p>' +
-            f'<button type="button" data-request-all="{html.escape(entry["device"], quote=True)}">Request selected-folder preview scan</button> '
-            f'<button type="button" data-cancel-requests="{html.escape(entry["device"], quote=True)}">Cancel queued requests</button> '
-            f'<button type="button" data-unpair="{html.escape(entry["device"], quote=True)}">Revoke laptop access</button></li>'
-            for entry in paired_devices)
+        # Sort paired devices so newest check-in appears first
+        paired_with_check = []
+        for entry in paired_devices:
+            checked = remote_work.last_check(entry['device'])
+            paired_with_check.append((checked or 0, entry, checked))
+        paired_with_check.sort(key=lambda x: x[0], reverse=True)
+        latest_check = paired_with_check[0][2] if paired_with_check else None
+        phone_online = bool(latest_check and (time.time() - latest_check) < 300)
+        # Read live AI scan summary cleanly (read-only)
+        scan_summary = {'state': 'idle', 'analysed': 0, 'indexed': 0, 'pending': 0, 'pct': 0, 'message': 'No scan started yet'}
+        usb_db = root / 'Metadata' / 'usb-review.sqlite'
+        if usb_db.is_file():
+            try:
+                with closing(sqlite3.connect(usb_db.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as rdb:
+                    row = rdb.execute('SELECT state,indexed,message FROM run_status WHERE id=1').fetchone()
+                    st_counts = dict(rdb.execute('SELECT state,COUNT(*) FROM items GROUP BY state').fetchall())
+                    if row:
+                        idx_n = row[1] or 0
+                        an_n = st_counts.get('analysed', 0)
+                        scan_summary = {
+                            'state': row[0] or 'idle',
+                            'indexed': idx_n,
+                            'analysed': an_n,
+                            'pending': st_counts.get('pending', 0),
+                            'pct': int(round(an_n * 100 / idx_n)) if idx_n else 0,
+                            'message': row[2] or '',
+                        }
+            except sqlite3.Error:
+                pass
+        def last_check_label(checked):
+            if not checked:
+                return 'Never checked in'
+            return f"{time_ago(checked)} ({time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(checked))})"
+        paired_items = ''
+        for idx, (_, entry, checked) in enumerate(paired_with_check):
+            dev_counts = remote_work.counts(entry['device'])
+            is_latest = idx == 0 and bool(checked)
+            recent = bool(checked and (time.time() - checked) < 300)
+            badge = ("<span class='pm-pill ok'>● Active now</span>" if recent
+                     else "<span class='pm-pill info'>Latest check-in</span>" if is_latest
+                     else "<span class='pm-pill off'>Older / inactive</span>")
+            req_pill = (f"<span class='pm-pill warn'>{dev_counts['pending']} queued</span>" if dev_counts['pending']
+                        else "<span class='pm-pill off'>No scan queued</span>")
+            short_id = entry['device'][:8] + '…' + entry['device'][-4:]
+            chips = ''.join(
+                f"<label class='pm-chip'><input type='checkbox' data-scan-folder='{folder}'> {folder}</label>"
+                for folder in ('Camera', 'Screenshots', 'Downloads', 'Messaging', 'Other')
+            )
+            paired_items += (
+                f"<li class='pm-device{' latest' if is_latest else ''}'>"
+                f"<div class='pm-device-head'>"
+                f"<div><strong>{'Primary Phone' if is_latest else 'Paired Phone'}</strong> "
+                f"<code>{html.escape(short_id)}</code> {badge} {req_pill}</div>"
+                f"<span class='pm-muted'>Last check-in: <strong>{html.escape(last_check_label(checked))}</strong></span>"
+                f"</div>"
+                f"<div class='pm-muted'>Requests: {dev_counts['pending']} queued · {dev_counts['completed']} completed · {dev_counts['expired']} expired</div>"
+                f"<div class='pm-chips'>{chips}</div>"
+                f"<div class='pm-actions'>"
+                f"<button type='button' class='primary' data-request-all='{html.escape(entry['device'], quote=True)}'>Request selected folders</button>"
+                f"<button type='button' data-request-scan='{html.escape(entry['device'], quote=True)}'>Request Camera only</button>"
+                f"<button type='button' data-cancel-requests='{html.escape(entry['device'], quote=True)}'>Cancel queued</button>"
+                f"<button type='button' class='danger' data-unpair='{html.escape(entry['device'], quote=True)}'>Revoke access</button>"
+                f"</div></li>"
+            )
         held = sum(i['size'] for i in report['items'] if i['reason'] in
                    ('protected', 'review pending', 'uncertain date', 'unavailable',
                     'held for project, offline access or unsupported media', 'held for unwanted-media review'))
         counts = {}
         for item in report['items']:
             counts[item['reason']] = counts.get(item['reason'], 0) + 1
-        breakdown = ''.join(f'<li>{html.escape(reason)} · {count} items</li>'
+        breakdown = ''.join(f'<li>{html.escape(reason)} · <strong>{count}</strong> items</li>'
                             for reason, count in sorted(counts.items()))
         profile_options = ''.join(f"<option value='{value}'{' selected' if profile == value else ''}>{label}</option>"
                                   for value, label in [('personal', 'Personal'), ('business', 'Business')])
@@ -398,92 +445,125 @@ def make_router(content_root):
                                 for value, label in [('', 'All usage'), ('unused', 'Unused'), ('editing', 'Editing'),
                                                      ('used', 'Used'), ('published', 'Published')])
         paging = []
-        for target, label in ((page - 1, 'Previous'), (page + 1, 'Next')):
+        for target, label in ((page - 1, '← Previous'), (page + 1, 'Next →')):
             if target >= 0 and (target < page or has_next):
                 query = urlencode({'q': q, 'profile': profile, 'usage': usage, 'months': months, 'page': target})
-                paging.append(f'<a href="/phone-media?{html.escape(query, quote=True)}">{label}</a>')
-        return ("<!doctype html><meta name='viewport' content='width=device-width, initial-scale=1'>"
-                "<title>Phone Media</title><style>"
-                "*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;max-width:1120px;margin:0 auto;"
-                "padding:2rem 1.2rem 4rem;background:#f4f6fa;color:#182339}h1{font-size:2rem;margin:.3rem 0}"
-                "h2{margin-top:2rem}a{color:#285bb2}ul,ol{padding-left:1.4rem}li{padding:.8rem;"
-                "border-bottom:1px solid #dce2ed}button,input,select{font:inherit}button{margin:.25rem;"
-                "padding:.55rem .8rem;border:1px solid #cad4e5;border-radius:.55rem;background:#fff;"
-                "color:#243d72;cursor:pointer}button:hover{background:#eaf0fc}input,select{max-width:100%;"
-                "padding:.55rem;border:1px solid #cad4e5;border-radius:.5rem;background:#fff}"
-                "details{background:#fff;border:1px solid #dce2ed;border-radius:.75rem;padding:1rem;margin:1rem 0}"
-                "summary{cursor:pointer;font-weight:600}.overview{display:flex;gap:1rem;flex-wrap:wrap;margin:1rem 0}"
-                ".overview div{background:#fff;border:1px solid #dce2ed;border-radius:.75rem;padding:1rem;flex:1;min-width:180px}"
-                ".overview strong{display:block;font-size:1.35rem}img{max-width:100%;height:auto;border-radius:.5rem}"
-                "code{overflow-wrap:anywhere}form{margin:1.2rem 0}</style>"
-                "<h1>Phone Media</h1><p>Review your media and discover content locally.</p>"
-                f"<div class='overview'><div><strong>{len(report['items'])}</strong>Catalogue items</div>"
-                f"<div><strong>{held / 1024**3:.2f} GiB</strong>Held for review or protection</div>"
-                f"<div><strong>{len(paired_devices)}</strong>Paired devices</div>"
-                f"<div><strong>{progress['described']} / {progress['total']}</strong>Items with local AI descriptions</div></div>"
-                "<p>AI descriptions cover sampled previews only; they do not assess the entire video or decide what to delete. "
-                "They are remembered for each item revision. Only already available previews are analysed.</p>"
-                "<button type='button' id='describe-batch'>Describe up to 5 available previews locally</button> "
-                "<span id='describe-batch-message'></span><br>"
-                "<button type='button' id='classify-batch'>Group available previews by content type</button> "
-                "<button type='button' id='classify-stop' disabled>Stop grouping</button> "
-                "<span id='classify-batch-message'></span> "
-                "<a href='/phone-media/ai-groups'>Review AI groups</a>"
-                "<p>Grouping continues while this page stays open. Stop finishes the current preview; "
-                "already grouped revisions are skipped on the next run. It does not request new phone media.</p>"
-                "<p>Selected previews. Availability does not confirm the phone is connected. "
-                "Marking an item unwanted records your choice and does not remove it.</p>"
-                "<p>Permission changes are reflected after the next successful automatic paired Camera sync. "
-                "Revoke the paired device here to hide its catalogue entries immediately.</p><ul>" +
-                (scope_summary or '<li>No Camera scope check recorded.</li>') + "</ul>"
-                "<p><a href='/phone-media/smart-review'><strong>Smart AI sort &amp; batch review</strong></a> · "
-                "<a href='/phone-media/candidates'>Technical suggestions</a> · "
-                "<a href='/phone-media/review-suggestions'>Media review</a> · "
-                "<a href='/phone-media/usb-review'>USB AI review</a> · "
-                "<a href='/phone-media/similar'>Similar previews</a> · "
-                "<a href='/phone-media/dates'>Browse by date</a> · "
-                "<a href='/phone-media/events'>Time groups</a></p>"
-                "<details><summary>Phone connection and advanced settings</summary><p>Use a trusted private network.</p>"
-                "<input id='listen-address' placeholder='Laptop private IPv4, e.g. 192.168.1.2' size='35'>"
+                paging.append(f"<a class='pm-btn' href='/phone-media?{html.escape(query, quote=True)}'>{label}</a>")
+        phone_pill = ("<span class='pm-pill ok'>● Connected</span>" if phone_online
+                      else "<span class='pm-pill off'>● Idle</span>" if latest_check
+                      else "<span class='pm-pill warn'>● Waiting</span>")
+        scan_pill_cls = ('ok' if scan_summary['state'] == 'complete'
+                         else 'info' if scan_summary['state'] == 'analysing'
+                         else 'warn' if scan_summary['state'] == 'waiting' else 'off')
+        return ("<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+                f"<title>Phone Media · Content Studio</title><style>{BASE_CSS}</style></head><body>"
+                + render_nav('overview') +
+                "<main class='pm-wrap'>"
+                "<div class='pm-kpis'>"
+                f"<div class='pm-kpi'><div class='pm-kpi-label'>Catalogue Items</div>"
+                f"<div class='pm-kpi-value'>{len(report['items'])}</div>"
+                f"<div class='pm-kpi-sub'>{progress['described']} / {progress['total']} AI-described</div></div>"
+                f"<div class='pm-kpi'><div class='pm-kpi-label'>Phone Sync</div>"
+                f"<div class='pm-kpi-value' style='font-size:1.2rem;margin:8px 0 4px'>{phone_pill}</div>"
+                f"<div class='pm-kpi-sub'>Last seen: {html.escape(time_ago(latest_check))} · {len(paired_devices)} paired</div></div>"
+                f"<div class='pm-kpi'><div class='pm-kpi-label'>AI Scan Progress</div>"
+                f"<div class='pm-kpi-value'>{scan_summary['analysed']} / {scan_summary['indexed']}</div>"
+                f"<progress class='pm-bar' max='100' value='{scan_summary['pct']}'></progress>"
+                f"<div class='pm-kpi-sub'><span class='pm-pill {scan_pill_cls}'>{html.escape(scan_summary['state'])}</span> · {scan_summary['pending']} pending</div></div>"
+                f"<div class='pm-kpi'><div class='pm-kpi-label'>Held for Review</div>"
+                f"<div class='pm-kpi-value'>{held / 1024**3:.2f} GiB</div>"
+                f"<div class='pm-kpi-sub'>Originals stay safe on phone</div></div>"
+                "</div>"
+                "<div class='pm-grid-2'>"
+                "<div class='pm-card pm-hero-card featured'>"
+                "<div><h2>Smart Review</h2>"
+                "<p class='pm-muted'>Fastest way to sort photos &amp; videos. Local AI learns from your Keep / Unwanted clicks, stacks similar shots, and supports Undo.</p></div>"
+                "<div><a class='pm-btn primary' href='/phone-media/smart-review'>Open Smart Review →</a></div></div>"
+                "<div class='pm-card pm-hero-card'>"
+                "<div><h2>AI Scan Progress</h2>"
+                "<p class='pm-muted'>See exactly what the laptop AI has checked over Tailscale or USB, filter screenshots/documents/blurry shots, and monitor live ETA.</p></div>"
+                f"<div><a class='pm-btn' href='/phone-media/usb-review'>View AI Scan Progress →</a> "
+                f"<span class='pm-muted' style='margin-left:6px'>{html.escape(scan_summary['message'][:70])}</span></div></div>"
+                "</div>"
+                "<section class='pm-card'>"
+                "<div style='display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap'>"
+                "<div><h2>Paired Phone &amp; Sync</h2>"
+                "<p class='pm-muted'>With Companion v0.3+, tapping <strong>Start / Sync</strong> on your phone automatically finds &amp; sends new unseen photos and videos over Tailscale (no charging required, works on mobile data). You can also queue a specific folder scan here.</p></div>"
+                "</div>"
+                f"<ul class='pm-list'>{paired_items or '<li class=\"pm-muted\">No paired phones yet. Open &ldquo;Connect or update phone&rdquo; below.</li>'}</ul>"
+                "</section>"
+                "<div class='pm-grid-2'>"
+                "<section class='pm-card'><h2>Local AI Tools</h2>"
+                "<p class='pm-muted'>Runs locally on your GPU (sampled previews only; never deletes phone files).</p>"
+                "<div class='pm-actions'>"
+                "<button type='button' id='describe-batch'>Describe up to 5 previews</button>"
+                "<button type='button' id='classify-batch'>Group by content type</button>"
+                "<button type='button' id='classify-stop' disabled>Stop grouping</button>"
+                "<a class='pm-btn' href='/phone-media/ai-groups'>AI Groups →</a></div>"
+                "<p class='pm-muted'><span id='describe-batch-message'></span> <span id='classify-batch-message'></span></p></section>"
+                "<section class='pm-card'><h2>Quick Browse</h2>"
+                "<p class='pm-muted'>Jump straight to duplicates, dates, time clusters, or technical checks.</p>"
+                "<div class='pm-actions'>"
+                "<a class='pm-btn' href='/phone-media/similar'>Similar shots</a>"
+                "<a class='pm-btn' href='/phone-media/dates'>By date</a>"
+                "<a class='pm-btn' href='/phone-media/events'>Events</a>"
+                "<a class='pm-btn' href='/phone-media/candidates'>Technical flags</a>"
+                "<a class='pm-btn' href='/phone-media/review-suggestions'>Media review</a></div></section>"
+                "</div>"
+                "<details class='pm-card'><summary>Connect, update phone, or receiver settings</summary><div class='pm-body'>"
+                "<p class='pm-muted'>Use your Tailscale IPv4 (e.g. <code>100.94.134.46</code>) or local Wi-Fi IPv4.</p>"
+                "<div class='pm-filter-row'>"
+                "<input id='listen-address' placeholder='Laptop IPv4, e.g. 100.94.134.46' size='30'>"
                 "<button type='button' id='start-preview'>Receive previews</button>"
-                "<button type='button' id='start-paired'>Start paired receiver</button>"
-                "<button type='button' id='stop-session'>Stop connection</button><pre id='session-info'></pre>"
-                "<img id='session-qr' alt='Connection QR code' width='240' hidden>"
-                "<p><button type='button' id='share-apk'>Share app update over Tailscale</button> "
-                "<span id='apk-info'></span></p><img id='apk-qr' alt='App update QR code' width='240' hidden>"
-                "<button type='button' id='enable-autostart'>Enable receiver when Studio starts</button>"
-                "<button type='button' id='disable-autostart'>Disable receiver startup</button>"
-                "<span id='autostart-info'></span>"
-                "<p>Paired devices</p><ul>" + (paired_items or '<li>None</li>') + "</ul></details>"
-                "<p><button type='button' id='start-editor'>Start private editor</button>"
+                "<button type='button' id='start-paired' class='primary'>Start paired receiver</button>"
+                "<button type='button' id='stop-session' class='danger'>Stop connection</button></div>"
+                "<pre id='session-info'></pre><img id='session-qr' alt='Connection QR code' width='240' hidden>"
+                "<div class='pm-actions' style='margin-top:12px'>"
+                "<button type='button' id='share-apk'>Share app update over Tailscale</button>"
+                "<button type='button' id='enable-autostart'>Auto-start receiver with Studio</button>"
+                "<button type='button' id='disable-autostart'>Disable auto-start</button>"
+                "<span id='apk-info' class='pm-muted'></span> <span id='autostart-info' class='pm-muted'></span></div>"
+                "<img id='apk-qr' alt='App update QR code' width='240' hidden>"
+                "<hr style='border:0;border-top:1px solid var(--border);margin:14px 0'>"
+                "<div class='pm-filter-row'><input id='bundle-path' placeholder='Import preview ZIP path' size='40'>"
+                "<button id='import-bundle' type='button'>Import previews</button><span id='import-message' class='pm-muted'></span></div>"
+                "<h3>Camera scope history</h3><ul class='pm-muted'>" +
+                (scope_summary or '<li>No Camera scope check recorded yet.</li>') + "</ul></div></details>"
+                "<details class='pm-card'><summary>Reel Editor &amp; Export Tools</summary><div class='pm-body'>"
+                "<div class='pm-actions'>"
+                "<button type='button' id='start-editor'>Start private editor</button>"
                 "<button type='button' id='create-project'>Create private project</button>"
-                "<span id='editor-info'></span></p>"
-                "<details id='timeline'><summary>Multi-clip timeline</summary>"
-                "<p>Add ranges from prepared videos. Changes remain in this page until submitted.</p>"
+                "<span id='editor-info' class='pm-muted'></span></div>"
+                "<details id='timeline' class='pm-card' style='margin-top:12px'><summary>Multi-clip timeline</summary><div class='pm-body'>"
+                "<div class='pm-filter-row'>"
                 "<input id='timeline-project' placeholder='Private project ID'>"
-                "<input id='timeline-revision' placeholder='Prior job ID for revision (optional)'>"
+                "<input id='timeline-revision' placeholder='Prior job ID (optional)'>"
                 "<select id='timeline-transition'><option value='cut'>Cut</option><option value='fade'>Fade to black</option></select>"
-                "<ol id='timeline-items'></ol><button type='button' id='timeline-submit'>Create preview</button>"
-                "<span id='timeline-message'></span></details>"
-                "<details><summary>Approve an exact preview</summary>"
-                "<p>Open and review the preview first. Copy the current fingerprint from its job status.</p>"
+                "<button type='button' id='timeline-submit' class='primary'>Create preview</button>"
+                "<span id='timeline-message' class='pm-muted'></span></div>"
+                "<ol id='timeline-items'></ol></div></details>"
+                "<details class='pm-card'><summary>Approve an exact preview</summary><div class='pm-body'>"
+                "<div class='pm-filter-row'>"
                 "<input id='approve-job' placeholder='Preview job ID'>"
-                "<input id='approve-hash' placeholder='Preview SHA-256 fingerprint' size='64'>"
-                "<button type='button' id='approve-preview'>Approve this preview for export</button>"
-                "<button type='button' id='verify-export'>Verify finished export</button>"
-                "<span id='approve-message'></span></details>"
-                "<p>Import a preview bundle saved in the content folder.</p>"
-                "<input id='bundle-path' placeholder='Full path to preview ZIP' size='45'>"
-                "<button id='import-bundle' type='button'>Import previews</button><span id='import-message'></span>"
-                f"<form><input name='q' value='{html.escape(q, quote=True)}' placeholder='Search'>"
+                "<input id='approve-hash' placeholder='Preview SHA-256 fingerprint' size='46'>"
+                "<button type='button' id='approve-preview' class='primary'>Approve for export</button>"
+                "<button type='button' id='verify-export'>Verify export</button>"
+                "<span id='approve-message' class='pm-muted'></span></div></div></details>"
+                "</div></details>"
+                "<section class='pm-card'><h2>Browse Catalogue</h2>"
+                f"<form class='pm-filter-row'><input name='q' value='{html.escape(q, quote=True)}' placeholder='Search name or folder…' size='28'>"
                 f"<select name='profile'>{profile_options}</select><select name='usage'>{usage_options}</select>"
-                "<button>Search</button></form><ul>" +
-                (''.join(cards) or '<li>No matching media.</li>') +
-                '</ul><p>' + ' · '.join(paging) + '</p>' +
-                f"<h2>Storage review</h2><p>Cutoff {report['cutoff']}. "
-                f"{held} bytes held for review. No files are removed.</p><ul>{breakdown}</ul>"
-                f"<form><label>Archive age in months <input type='number' name='months' min='4' max='120' value='{months}'></label> "
-                "<button>Update storage review</button></form><p><a href='/'>Back to Studio</a></p>"
+                "<button class='primary'>Search</button></form>"
+                "<ul class='pm-list'>" + (''.join(cards) or '<li class=\"pm-muted\">No matching media found.</li>') + "</ul>"
+                "<div class='pm-actions'>" + ' '.join(paging) + "</div></section>"
+                "<details class='pm-card'><summary>Storage Breakdown</summary><div class='pm-body'>"
+                f"<p class='pm-muted'>Cutoff {report['cutoff']} · {held / 1024**3:.2f} GiB held for review (no files are deleted).</p>"
+                f"<ul>{breakdown}</ul>"
+                f"<form class='pm-filter-row'><label>Archive age (months) <input type='number' name='months' min='4' max='120' value='{months}'></label> "
+                "<button>Update</button></form></div></details>"
+                "<p class='pm-muted' style='text-align:center;margin-top:20px'><a href='/'>← Back to Content Studio</a></p>"
+                "</main>"
                 f"<script>const token='{csrf}';"
                 """let grouping=false;
                 document.getElementById('classify-stop').addEventListener('click', () => {
@@ -985,24 +1065,33 @@ def make_router(content_root):
             rows.append(f"<li>{preview}<a href='/phone-media?{html.escape(search, quote=True)}'>{html.escape(item['name'])}</a> "
                 f"· {html.escape(item['folder_path'])}<br>AI category: {html.escape(item['category'])}; "
                 f"{html.escape(tags)}. {len(samples)} sampled frame(s).</li>")
-        links = ' · '.join(f"<a href='/phone-media/usb-review?view={v}'>{label}</a>" for v, label in
-                         [('flagged','Flagged for review'),('all','All analysed'),('documents','Documents'),
-                          ('screens','Screenshots and screens'),('quality','Possible quality issues'),
-                          ('unavailable','Could not analyse')])
-        navigation = (f"<a href='/phone-media/usb-review?view={view}&amp;offset={max(0,offset-100)}'>Previous</a> · " if offset else '')
+        from .ui_shell import BASE_CSS, render_nav
+        links = ''.join(f"<a href='/phone-media/usb-review?view={v}' class='{'active' if view == v else ''}'>{label}</a>" for v, label in
+                        [('flagged','Flagged'),('all','All analysed'),('documents','Documents'),
+                         ('screens','Screenshots'),('quality','Quality issues'),
+                         ('unavailable','Could not analyse')])
+        navigation = (f"<a class='pm-btn' href='/phone-media/usb-review?view={view}&amp;offset={max(0,offset-100)}'>← Previous</a>" if offset else '')
         if len(items) > 100:
-            navigation += f"<a href='/phone-media/usb-review?view={view}&amp;offset={offset+100}'>Next</a> · "
-        return ("<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'>"
-                "<title>USB AI review</title><style>body{font:16px/1.5 system-ui;max-width:1000px;margin:auto;padding:1.5rem}"
-                "progress{width:min(100%,680px);height:1.5rem}li{margin:1rem 0}button{font:inherit;padding:.6rem}</style>"
-                "<h1>USB AI review</h1><section aria-label='Review progress'><p id='usb-progress'>" + progress + "</p>"
-                "<progress id='usb-bar' max='100' value='0' aria-label='Items processed'></progress>"
-                "<p id='usb-eta'>Calculating an estimate from recent progress…</p></section>"
-                "<p>AI flags are suggestions, not deletion decisions. Documents and screenshots may be important. "
-                "Video results cover sampled moments only. The MediaStore index can omit hidden or protected folders.</p>"
-                f"<p>{links}</p><button id='usb-stop' type='button'>Stop after current item</button><span id='usb-message'></span>"
-                '<ul>' + (''.join(rows) or '<li>No matching analysed media yet.</li>') + '</ul><p>' + navigation +
-                "<a href='/phone-media'>Back to Phone Media</a></p>" + f"<script>const token='{csrf}';" +
+            navigation += f"<a class='pm-btn' href='/phone-media/usb-review?view={view}&amp;offset={offset+100}'>Next →</a>"
+        return ("<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                f"<title>AI Scan Progress · Phone Media</title><style>{BASE_CSS}</style></head><body>"
+                + render_nav('scan') +
+                "<main class='pm-wrap'>"
+                "<section class='pm-card' aria-label='Review progress'>"
+                "<div style='display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap'>"
+                "<h2 style='margin:0'>AI Scan Progress</h2>"
+                "<div class='pm-actions' style='margin:0'>"
+                "<button id='usb-stop' class='danger' type='button'>Stop after current item</button>"
+                "<a class='pm-btn primary' href='/phone-media/smart-review'>Open Smart Review →</a></div></div>"
+                "<p id='usb-progress' style='margin:10px 0 4px;font-weight:600'>" + progress + "</p>"
+                "<progress id='usb-bar' class='pm-bar' max='100' value='0' aria-label='Items processed'></progress>"
+                "<p id='usb-eta' class='pm-muted'>Calculating an estimate from recent progress…</p>"
+                "<span id='usb-message' class='pm-muted'></span></section>"
+                "<p class='pm-muted'>AI flags are suggestions, not deletion decisions. Documents and screenshots may be important. Video results cover sampled moments only.</p>"
+                f"<div class='pm-tabs'>{links}</div>"
+                "<ul class='pm-list'>" + (''.join(rows) or '<li class=\"pm-muted\">No matching analysed media yet.</li>') + "</ul>"
+                "<div class='pm-actions'>" + navigation + "</div></main>" + f"<script>const token='{csrf}';" +
                 """function showDuration(seconds){
                     const minutes=Math.max(1,Math.ceil(seconds/60));
                     if(minutes<60)return `${minutes} min`;

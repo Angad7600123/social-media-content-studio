@@ -426,6 +426,21 @@ class MainActivity : Activity() {
             topMargin = dp(4); bottomMargin = dp(4)
         })
 
+        switchRow(
+            "Auto-send new photos & videos",
+            "Detects unseen items automatically when you tap Start or on auto-check",
+            CameraScanner.autoSyncNew(this)
+        ) { enabled ->
+            CameraScanner.setAutoSyncNew(this, enabled)
+            SyncState.update(this) {
+                it.copy(activity = if (enabled) "Auto-send new media enabled" else "Auto-send new media turned off")
+            }
+        }
+
+        settingsCard.addView(View(this).apply { setBackgroundColor(border) }, LinearLayout.LayoutParams(-1, dp(1)).apply {
+            topMargin = dp(4); bottomMargin = dp(4)
+        })
+
         autoPollSwitch = switchRow(
             "Auto-check every 15 min",
             "Checks laptop automatically — no charging required",
@@ -777,13 +792,14 @@ class MainActivity : Activity() {
         lastContactText.text = formatAgo(snap.lastContactMs)
 
         queuedText.text = when {
-            snap.queuedWorkCount <= 0 -> "Nothing waiting"
-            snap.nextAction == "scan_all" -> "${snap.queuedWorkCount} folder scan ready"
-            snap.nextAction == "scan_camera" -> "${snap.queuedWorkCount} Camera scan ready"
-            snap.nextAction == "original_item" -> "${snap.queuedWorkCount} original requested"
-            else -> "${snap.queuedWorkCount} task(s) waiting"
+            snap.queuedWorkCount > 0 && snap.nextAction == "scan_all" -> "${snap.queuedWorkCount} folder scan ready"
+            snap.queuedWorkCount > 0 && snap.nextAction == "scan_camera" -> "${snap.queuedWorkCount} Camera scan ready"
+            snap.queuedWorkCount > 0 && snap.nextAction == "original_item" -> "${snap.queuedWorkCount} original requested"
+            snap.queuedWorkCount > 0 -> "${snap.queuedWorkCount} task(s) waiting"
+            CameraScanner.autoSyncNew(this) -> "Auto-detect new media ON"
+            else -> "Nothing waiting"
         }
-        queuedText.setTextColor(if (snap.queuedWorkCount > 0) accent else ink)
+        queuedText.setTextColor(if (snap.queuedWorkCount > 0 || CameraScanner.autoSyncNew(this)) accent else ink)
 
         if (snap.indexed > 0) {
             val pct = ((snap.analysed.toLong() * 100L) / snap.indexed.toLong()).toInt().coerceIn(0, 100)

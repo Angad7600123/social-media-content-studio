@@ -37,6 +37,14 @@ object CameraScanner {
             .putBoolean("allow_mobile_data", allow).apply()
     }
 
+    fun autoSyncNew(context: Context): Boolean =
+        context.getSharedPreferences("phone_media", Context.MODE_PRIVATE).getBoolean("auto_sync_new", true)
+
+    fun setAutoSyncNew(context: Context, enabled: Boolean) {
+        context.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
+            .putBoolean("auto_sync_new", enabled).apply()
+    }
+
     fun networkLabel(context: Context): String {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val net = cm.activeNetwork ?: return "Offline"
@@ -294,8 +302,13 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
                 note("Requested item preview synced.")
                 return Result.success()
             }
-            val allFolders = remoteId != null && inputData.getString("remote_action") == "scan_all"
-            val folders = if (allFolders) inputData.getStringArray("remote_folders")?.toSet() ?: emptySet() else emptySet()
+            val autoNew = inputData.getBoolean("auto_new", false)
+            val allFolders = autoNew || (remoteId != null && inputData.getString("remote_action") == "scan_all")
+            val folders = when {
+                autoNew -> CameraScanner.allowedFolders
+                allFolders -> inputData.getStringArray("remote_folders")?.toSet() ?: emptySet()
+                else -> emptySet()
+            }
             if (allFolders && (folders.isEmpty() || folders.any { it !in CameraScanner.allowedFolders })) return Result.failure()
             if (!allFolders) {
                 val scope = CameraScanner.scope(applicationContext)
@@ -344,7 +357,25 @@ class RemotePollWorker(context: Context, params: WorkerParameters) : Worker(cont
         val work = PairedClient.pendingWork(applicationContext)
         applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
             .putString("remote_poll_status", if (work == null) "No laptop requests pending." else "Laptop request received.").apply()
-        if (work == null) return Result.success()
+        if (work == null) {
+            if (CameraScanner.autoSyncNew(applicationContext) &&
+                CameraScanner.hasAccess(applicationContext) &&
+                CameraScanner.isNetworkAllowed(applicationContext)
+            ) {
+                val (items, _) = CameraScanner.find(applicationContext, allFolders = true, folders = CameraScanner.allowedFolders)
+                if (items.isNotEmpty()) {
+                    val constraints = CameraScanner.workConstraints(applicationContext)
+                    val request = OneTimeWorkRequest.Builder(CameraSyncWorker::class.java)
+                        .setInputData(Data.Builder().putBoolean("auto_new", true).build())
+                        .addTag("phone-media-remote-scan")
+                        .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
+                        .setConstraints(constraints).build()
+                    WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+                        "phone-media-auto-new", ExistingWorkPolicy.KEEP, request)
+                }
+            }
+            return Result.success()
+        }
         val id = work.getString("id")
         val action = work.getString("action")
         val input = Data.Builder().putString("remote_work_id", id).putString("remote_action", action)

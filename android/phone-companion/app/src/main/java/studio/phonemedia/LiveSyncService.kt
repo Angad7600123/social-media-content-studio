@@ -478,15 +478,93 @@ class LiveSyncService : Service() {
             return
         }
 
-        // 3. Final status refresh
+        // 3. Auto-detect & push any new unseen photos/videos when enabled
+        if (!stopRequested && CameraScanner.autoSyncNew(ctx)) {
+            if (!CameraScanner.hasAccess(ctx)) {
+                SyncState.update(ctx) {
+                    it.copy(
+                        running = false,
+                        checking = false,
+                        activity = "Grant media access to auto-sync new photos & videos",
+                        lastError = "Open 'Media access & permissions' below and allow access."
+                    )
+                }
+                return
+            }
+            val label = "Scanning phone for new photos & videos…"
+            SyncState.update(ctx) { it.copy(activity = label) }
+            updateNotification(label)
+            var autoBatch = 0
+            while (!stopRequested) {
+                if (cacheDir.usableSpace < 250_000_000L) {
+                    SyncState.update(ctx) {
+                        it.copy(running = false, activity = "Low phone storage", lastError = "Free at least 250 MB for temporary previews.")
+                    }
+                    return
+                }
+                val (items, checkpoint) = try {
+                    CameraScanner.find(ctx, allFolders = true, folders = CameraScanner.allowedFolders)
+                } catch (e: Exception) {
+                    SyncState.update(ctx) {
+                        it.copy(running = false, activity = "Could not scan gallery", lastError = friendlyError(e))
+                    }
+                    return
+                }
+                if (items.isEmpty() || checkpoint == null) break
+                autoBatch += 1
+                handledAny = true
+                val prepMsg = "New media found — preparing batch $autoBatch (${items.size} items)…"
+                SyncState.update(ctx) { it.copy(activity = prepMsg) }
+                updateNotification(prepMsg)
+                val temp = File.createTempFile("phone-preview-auto-", ".zip", cacheDir)
+                try {
+                    val writer = PreviewBundleWriter(ctx, CameraScanner.deviceId(ctx))
+                    temp.outputStream().use {
+                        writer.createBundle(it, items, CameraScanner.allowedFolders) { stopRequested }
+                    }
+                    if (stopRequested) { finishStopped(ctx); return }
+                    val sendMsg = "Auto-sending batch $autoBatch (${items.size} new, $totalSent sent)…"
+                    SyncState.update(ctx) { it.copy(activity = sendMsg) }
+                    updateNotification(sendMsg)
+                    PairedClient.send(ctx, temp, workId = null) { stopRequested }
+                    if (stopRequested) { finishStopped(ctx); return }
+                    CameraScanner.commit(ctx, checkpoint)
+                    totalSent += items.size
+                    SyncState.update(ctx) {
+                        it.copy(sentThisRun = totalSent, activity = "Sent $totalSent new preview(s)… checking for more")
+                    }
+                    updateNotification("Sent $totalSent new preview(s)…")
+                    try {
+                        SyncState.saveStatusJson(ctx, PairedClient.fetchStatus(ctx))
+                    } catch (_: Exception) {
+                    }
+                } catch (e: Exception) {
+                    if (stopRequested || e is InterruptedException) { finishStopped(ctx); return }
+                    SyncState.update(ctx) {
+                        it.copy(running = false, activity = "Auto-sync interrupted", lastError = friendlyError(e))
+                    }
+                    return
+                } finally {
+                    temp.delete()
+                }
+            }
+        }
+
+        if (stopRequested) {
+            finishStopped(ctx)
+            return
+        }
+
+        // 4. Final status refresh
         try {
             SyncState.saveStatusJson(ctx, PairedClient.fetchStatus(ctx))
         } catch (_: Exception) {
         }
 
         val doneMsg = when {
-            totalSent > 0 -> "Done — sent $totalSent preview(s) to laptop"
-            handledAny -> "Up to date — no new items to send"
+            totalSent > 0 -> "Done — sent $totalSent new preview(s) to laptop"
+            handledAny -> "All caught up — no new photos or videos"
+            CameraScanner.autoSyncNew(ctx) -> "All caught up — no new photos or videos"
             else -> "Connected — no scan requested by laptop"
         }
         SyncState.update(ctx) {
