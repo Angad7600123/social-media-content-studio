@@ -20,4 +20,4 @@ then commit the reviewed change. The live database and credentials are excluded.
 The [creative director vision](CREATIVE-DIRECTOR-VISION.md) records the user’s preferred collaboration model and future project workspace.
 
 
-Use the Codex app in this project for creative direction and pipeline coordination. The n8n chat prototype was unpublished and archived at the user's request; n8n remains the workflow engine.
+Use an AI assistant (Codex, Antigravity, or connected Gemini) in this project for creative direction and pipeline coordination. The n8n chat prototype was unpublished and archived at the user's request; n8n remains the workflow engine. The current priority is a near-final, publishable vertical Reel (mixed photos + videos, voiceover, burned-in captions, and audio polish) with wireless Tailscale Phone Media preferred over USB.

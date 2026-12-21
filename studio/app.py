@@ -131,15 +131,44 @@ class Clip(BaseModel):
     end: float = Field(gt=0)
 
 
+class CaptionItem(BaseModel):
+    start: float = Field(ge=0, le=3600, allow_inf_nan=False)
+    end: float = Field(gt=0, le=3600, allow_inf_nan=False)
+    text: str = Field(min_length=1, max_length=240)
+
+    @model_validator(mode='after')
+    def valid_range(self):
+        if self.end <= self.start:
+            raise ValueError('Caption end must be after start')
+        return self
+
+
+IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'}
+VIDEO_EXTENSIONS = {'.mp4', '.mov', '.m4v', '.mkv', '.webm'}
+AUDIO_EXTENSIONS = {'.wav', '.mp3', '.m4a'}
+DEFAULT_PHOTO_DURATION = 4.0
+MAX_PHOTO_DURATION = 30.0
+
+
 class EditRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=128)
     clips: list[Clip] = Field(min_length=1, max_length=30)
-    transition: Literal["cut", "fade"] = "cut"
+    transition: Literal["cut", "fade", "xfade"] = "cut"
+    transition_duration: float = Field(default=0.35, ge=0.1, le=1.5, allow_inf_nan=False)
+    framing: Literal["fit", "fill"] = "fit"
+    photo_motion: bool = True
+    burn_captions: bool = False
+    caption_items: list[CaptionItem] = Field(default_factory=list, max_length=200)
+    title_text: str = Field(default="", max_length=120)
+    title_duration: float = Field(default=2.5, ge=0.5, le=10.0, allow_inf_nan=False)
     revision_notes: str = Field(default="", max_length=5000)
     narration_media_id: str | None = Field(default=None, min_length=1, max_length=128)
     narration_start: float = Field(default=0, ge=0, le=3600, allow_inf_nan=False)
     narration_gain: float = Field(default=1, ge=0, le=2, allow_inf_nan=False)
     source_audio_gain: float = Field(default=1, ge=0, le=2, allow_inf_nan=False)
+    music_media_id: str | None = Field(default=None, min_length=1, max_length=128)
+    music_gain: float = Field(default=0.18, ge=0, le=1, allow_inf_nan=False)
+    loudness_target_lufs: float | None = Field(default=None, ge=-24, le=-9, allow_inf_nan=False)
 
 
 class RenderPlanOptions(BaseModel):
@@ -447,7 +476,7 @@ def import_local_media(body: ImportLocalMedia):
     source = Path(body.path).resolve()
     if not source.is_relative_to(CONTENT_ROOT) or not source.is_file():
         raise HTTPException(400, 'Choose a local file inside the content folder')
-    if source.suffix.lower() not in ('.mp4', '.mov', '.m4v', '.mkv', '.webm', '.wav', '.mp3', '.m4a'):
+    if source.suffix.lower() not in (VIDEO_EXTENSIONS | IMAGE_EXTENSIONS | AUDIO_EXTENSIONS):
         raise HTTPException(400, 'Unsupported media file type')
     return ingest_local_file(source)
 
@@ -493,6 +522,36 @@ def analyze(media_id: str):
     if not row:
         raise HTTPException(404, "Media not found")
     source = row["stored_path"]
+    if Path(source).suffix.lower() in IMAGE_EXTENSIONS:
+        frame_dir = analysis_dir(media_id)
+        frame_dir.mkdir(parents=True, exist_ok=True)
+        target = frame_dir / "frame-1.jpg"
+        width = height = None
+        try:
+            subprocess.run([ffmpeg(), "-y", "-i", source, "-frames:v", "1",
+                            "-vf", "scale=480:-2", str(target)],
+                           check=True, capture_output=True, timeout=60)
+            import cv2
+            img = cv2.imread(str(target), cv2.IMREAD_COLOR)
+            if img is None:
+                raise ValueError("Decoded preview unreadable")
+            height, width = img.shape[:2]
+            src_img = cv2.imread(source, cv2.IMREAD_COLOR)
+            if src_img is not None:
+                height, width = src_img.shape[:2]
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            raise HTTPException(400, "Unable to read photo file") from exc
+        metadata = {"kind": "image", "width": int(width), "height": int(height),
+                    "frame_rate": None, "video_codec": None, "audio_codec": None}
+        frames = [{"time": 0.0, "path": str(target)}]
+        with connect() as db:
+            db.execute("INSERT OR REPLACE INTO media_analysis VALUES (?,?,?,?)",
+                       (media_id, DEFAULT_PHOTO_DURATION, 0, json.dumps(frames)))
+            db.execute("INSERT OR REPLACE INTO media_metadata VALUES (?,?)",
+                       (media_id, json.dumps(metadata)))
+        return {"id": media_id, "duration": DEFAULT_PHOTO_DURATION, "has_audio": False,
+                "metadata": metadata, "frames": frames}
     probe = subprocess.run([ffmpeg(), "-hide_banner", "-i", source], capture_output=True, timeout=30)
     info = probe.stderr.decode("utf-8", errors="replace")
     match = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", info)
@@ -503,7 +562,7 @@ def analyze(media_id: str):
     import av
     with av.open(source) as container:
         video = container.streams.video[0]
-        metadata = {"width": video.width, "height": video.height,
+        metadata = {"kind": "video", "width": video.width, "height": video.height,
                     "frame_rate": float(video.average_rate) if video.average_rate else None,
                     "video_codec": video.codec_context.name,
                     "audio_codec": container.streams.audio[0].codec_context.name
@@ -999,22 +1058,109 @@ def transcribe(media_id: str):
     return {"id": media_id, "language": language.language, "segments": result}
 
 
-def validate_voiceover(db, media_id, clips, start=0):
+def validate_audio_media(db, media_id, label="Audio"):
     if not media_id:
-        return
-    narration = db.execute("SELECT stored_path FROM media WHERE id=?", (media_id,)).fetchone()
-    if not narration:
-        raise HTTPException(422, "Register the voiceover file before rendering")
+        return None
+    row = db.execute("SELECT stored_path FROM media WHERE id=?", (media_id,)).fetchone()
+    if not row:
+        raise HTTPException(422, f"Register the {label.lower()} file before rendering")
     try:
         import av
-        with av.open(narration["stored_path"]) as container:
+        with av.open(row["stored_path"]) as container:
             if not container.streams.audio or not container.duration:
                 raise ValueError("Audio or duration missing")
-            duration = container.duration / av.time_base
+            return container.duration / av.time_base
     except Exception as exc:
-        raise HTTPException(422, "Voiceover must contain readable audio with a known duration") from exc
-    if start + duration > sum(c.end - c.start for c in clips) + 0.05:
+        raise HTTPException(422, f"{label} must contain readable audio with a known duration") from exc
+
+
+def validate_voiceover(db, media_id, clips, start=0, total_duration=None):
+    duration = validate_audio_media(db, media_id, "Voiceover")
+    if duration is None:
+        return
+    limit = total_duration if total_duration is not None else sum(c.end - c.start for c in clips)
+    if start + duration > limit + 0.05:
         raise HTTPException(422, "The voiceover and its start time extend beyond the edit")
+
+
+def _compute_xfade_schedule(durations, requested_overlap):
+    """Return per-join overlap durations and total rendered duration."""
+    if len(durations) <= 1:
+        return [], sum(durations)
+    overlaps = []
+    for idx in range(1, len(durations)):
+        overlaps.append(round(min(requested_overlap, durations[idx - 1] / 3.0, durations[idx] / 3.0), 4))
+    return overlaps, sum(durations) - sum(overlaps)
+
+
+def _ass_time(seconds):
+    cs = max(0, round(seconds * 100))
+    hours, cs = divmod(cs, 360000)
+    minutes, cs = divmod(cs, 6000)
+    secs, cs = divmod(cs, 100)
+    return f"{hours}:{minutes:02}:{secs:02}.{cs:02}"
+
+
+def _ass_escape(text):
+    clean = str(text).replace("\\", "/").replace("{", "(").replace("}", ")")
+    return clean.replace("\r\n", r"\N").replace("\n", r"\N").replace("\r", r"\N")
+
+
+def _ffmpeg_filter_path(path):
+    return str(Path(path).resolve()).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+
+
+def _write_ass_overlays(target_path, captions, title_text="", title_duration=2.5, total_duration=0.0):
+    """Write a 1080x1920 ASS overlay file for styled Reel captions and optional title card."""
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 1080\n"
+        "PlayResY: 1920\n"
+        "WrapStyle: 0\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Caption,Segoe UI,60,&H00FFFFFF,&H000000FF,&H00141414,&H80000000,"
+        "-1,0,0,0,100,100,0,0,1,4,2,2,80,80,260,1\n"
+        "Style: Title,Segoe UI,68,&H00FFFFFF,&H000000FF,&H00101828,&HC0101828,"
+        "-1,0,0,0,100,100,0,0,3,22,0,8,80,80,240,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    lines = [header]
+    if title_text.strip():
+        end_t = min(title_duration, total_duration) if total_duration > 0 else title_duration
+        text = r"{\fad(200,300)}" + _ass_escape(title_text.strip())
+        lines.append(f"Dialogue: 1,{_ass_time(0)},{_ass_time(max(0.2, end_t))},Title,,0,0,0,,{text}\n")
+    for start, end, text in captions:
+        if end <= start or not str(text).strip():
+            continue
+        lines.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Caption,,0,0,0,,{_ass_escape(text.strip())}\n")
+    Path(target_path).write_text("".join(lines), encoding="utf-8")
+
+
+def _video_filter_base(framing, width=1080, height=1920):
+    if framing == "fill":
+        return (f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height},setsar=1")
+    return (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1")
+
+
+def _photo_motion_filter(framing, duration, index, width=1080, height=1920, fps=30):
+    frames = max(1, round(duration * fps))
+    # Alternate subtle zoom-in and zoom-out at 1.5x internal resolution to reduce shimmer.
+    zw, zh = round(width * 1.5), round(height * 1.5)
+    base = _video_filter_base(framing, zw, zh)
+    if index % 2 == 0:
+        z_expr = f"1+0.08*on/{frames}"
+    else:
+        z_expr = f"1.08-0.08*on/{frames}"
+    return (f"{base},zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+            f"d={frames}:s={width}x{height}:fps={fps},format=yuv420p")
 
 
 def job_voiceover(db, job_id):
@@ -1062,11 +1208,30 @@ def render(job_id, clips, transition="cut", final=False):
             narration_start = stored_request.get('narration_start', 0)
             narration_gain = stored_request.get('narration_gain', 1)
             source_audio_gain = stored_request.get('source_audio_gain', 1)
+            framing = stored_request.get('framing', 'fit')
+            transition_duration = stored_request.get('transition_duration', 0.35)
+            photo_motion = stored_request.get('photo_motion', True)
+            burn_captions = stored_request.get('burn_captions', False)
+            caption_items = stored_request.get('caption_items') or []
+            title_text = stored_request.get('title_text', '')
+            title_duration = stored_request.get('title_duration', 2.5)
+            music_id = stored_request.get('music_media_id')
+            music_gain = stored_request.get('music_gain', 0.18)
+            loudness_target = stored_request.get('loudness_target_lufs')
+        durations = [clip.end - clip.start for clip in clips]
+        xfade_overlaps, total_duration = (_compute_xfade_schedule(durations, transition_duration)
+                                          if transition == "xfade" else ([], sum(durations)))
         import opentimelineio as otio
         (folder / "edit-plan.json").write_text(
-            json.dumps({"version": 1, "transition": transition,
+            json.dumps({"version": 2, "transition": transition,
+                        "transition_duration": transition_duration, "framing": framing,
+                        "photo_motion": photo_motion, "burn_captions": burn_captions,
+                        "caption_items": caption_items, "title_text": title_text,
+                        "title_duration": title_duration,
                         "narration_media_id": narration_id, "narration_start": narration_start,
                         "narration_gain": narration_gain, "source_audio_gain": source_audio_gain,
+                        "music_media_id": music_id, "music_gain": music_gain,
+                        "loudness_target_lufs": loudness_target,
                         "clips": [clip.model_dump() for clip in clips]}, indent=2),
             encoding="utf-8")
         timeline = otio.schema.Timeline(name=job_id)
@@ -1078,6 +1243,8 @@ def render(job_id, clips, transition="cut", final=False):
         elapsed = 0.0
         segments = []
         for index, clip in enumerate(clips):
+            if index > 0 and transition == "xfade":
+                elapsed -= xfade_overlaps[index - 1]
             with connect() as db:
                 db.execute("INSERT OR REPLACE INTO job_progress VALUES (?,?,?,?)",
                            (job_id, "Rendering clips", index + 1, len(clips)))
@@ -1087,59 +1254,82 @@ def render(job_id, clips, transition="cut", final=False):
             if clip.end <= clip.start:
                 raise ValueError("Clip end must be after start")
             media_file = Path(row["stored_path"])
+            is_image = media_file.suffix.lower() in IMAGE_EXTENSIONS
+            duration = clip.end - clip.start
             timeline_clip = otio.schema.Clip(
                 name=media_file.name,
                 media_reference=otio.schema.ExternalReference(target_url=media_file.as_uri()),
                 source_range=otio.opentime.TimeRange(
                     otio.opentime.RationalTime(clip.start * 30, 30),
-                    otio.opentime.RationalTime((clip.end - clip.start) * 30, 30)))
+                    otio.opentime.RationalTime(duration * 30, 30)))
             track.append(timeline_clip)
             with connect() as db:
                 audio_info = db.execute("SELECT has_audio FROM media_analysis WHERE media_id=?",
                                         (clip.media_id,)).fetchone()
-            if audio_info and audio_info["has_audio"]:
+            if not is_image and audio_info and audio_info["has_audio"]:
                 audio_track.append(otio.schema.Clip(
                     name=media_file.name,
                     media_reference=otio.schema.ExternalReference(target_url=media_file.as_uri()),
                     source_range=otio.opentime.TimeRange(
                         otio.opentime.RationalTime(clip.start * 30, 30),
-                        otio.opentime.RationalTime((clip.end - clip.start) * 30, 30))))
+                        otio.opentime.RationalTime(duration * 30, 30))))
             else:
                 audio_track.append(otio.schema.Gap(source_range=otio.opentime.TimeRange(
                     otio.opentime.RationalTime(0, 30),
-                    otio.opentime.RationalTime((clip.end - clip.start) * 30, 30))))
-            transcript_path = analysis_dir(clip.media_id) / "transcript.json"
-            if transcript_path.exists():
-                for line in json.loads(transcript_path.read_text(encoding="utf-8")):
-                    start = max(clip.start, line["start"])
-                    end = min(clip.end, line["end"])
-                    if end > start:
-                        captions.append((elapsed + start - clip.start,
-                                         elapsed + end - clip.start, line["text"]))
-            elapsed += clip.end - clip.start
+                    otio.opentime.RationalTime(duration * 30, 30))))
+            if not is_image:
+                transcript_path = analysis_dir(clip.media_id) / "transcript.json"
+                if transcript_path.exists():
+                    for line in json.loads(transcript_path.read_text(encoding="utf-8")):
+                        start = max(clip.start, line["start"])
+                        end = min(clip.end, line["end"])
+                        if end > start:
+                            captions.append((elapsed + start - clip.start,
+                                             elapsed + end - clip.start, line["text"]))
+            elapsed += duration
             segment = attempt / f"segment-{index:03}.mp4"
-            probe = subprocess.run([ffmpeg(), "-i", row["stored_path"]], capture_output=True)
-            has_audio = b"Audio:" in probe.stderr
-            command = [ffmpeg(), "-y", "-ss", str(clip.start), "-i", row["stored_path"],
-                       ]
-            if not has_audio:
-                command += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
-            duration = clip.end - clip.start
             width, height = (1080, 1920)
-            video_filter = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p")
-            if transition == "fade":
-                fade = min(0.3, duration / 3)
-                if index > 0:
-                    video_filter += f",fade=t=in:st=0:d={fade}"
-                if index < len(clips) - 1:
-                    video_filter += f",fade=t=out:st={duration - fade}:d={fade}"
-            command += ["-t", str(duration), "-vf", video_filter,
-                       "-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0",
-                       "-c:v", "libx264", "-preset", "veryfast",
-                       "-c:a", "aac", "-ar", "48000", "-ac", "2", str(segment)]
+            if is_image:
+                has_audio = False
+                if photo_motion:
+                    video_filter = _photo_motion_filter(framing, duration, index, width, height, 30)
+                    image_input = ["-i", row["stored_path"]]
+                else:
+                    video_filter = f"{_video_filter_base(framing, width, height)},fps=30,format=yuv420p"
+                    image_input = ["-loop", "1", "-t", str(duration), "-i", row["stored_path"]]
+                if transition == "fade":
+                    fade = min(0.3, duration / 3)
+                    if index > 0:
+                        video_filter += f",fade=t=in:st=0:d={fade}"
+                    if index < len(clips) - 1:
+                        video_filter += f",fade=t=out:st={duration - fade}:d={fade}"
+                command = [ffmpeg(), "-y", *image_input,
+                           "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                           "-t", str(duration), "-vf", video_filter,
+                           "-map", "0:v:0", "-map", "1:a:0",
+                           "-c:v", "libx264", "-preset", "veryfast",
+                           "-c:a", "aac", "-ar", "48000", "-ac", "2", str(segment)]
+            else:
+                probe = subprocess.run([ffmpeg(), "-i", row["stored_path"]], capture_output=True)
+                has_audio = b"Audio:" in probe.stderr
+                command = [ffmpeg(), "-y", "-ss", str(clip.start), "-i", row["stored_path"]]
+                if not has_audio:
+                    command += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+                video_filter = f"{_video_filter_base(framing, width, height)},fps=30,format=yuv420p"
+                if transition == "fade":
+                    fade = min(0.3, duration / 3)
+                    if index > 0:
+                        video_filter += f",fade=t=in:st=0:d={fade}"
+                    if index < len(clips) - 1:
+                        video_filter += f",fade=t=out:st={duration - fade}:d={fade}"
+                command += ["-t", str(duration), "-vf", video_filter,
+                            "-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0",
+                            "-c:v", "libx264", "-preset", "veryfast",
+                            "-c:a", "aac", "-ar", "48000", "-ac", "2", str(segment)]
             subprocess.run(command, check=True, capture_output=True, timeout=600)
             segments.append(segment)
+        if caption_items:
+            captions = [(float(item['start']), float(item['end']), item['text']) for item in caption_items]
         if narration_id:
             import av
             narration_path = media_path(narration_id)
@@ -1159,6 +1349,15 @@ def render(job_id, clips, transition="cut", final=False):
                 narration_track.append(otio.schema.Gap(source_range=otio.opentime.TimeRange(
                     otio.opentime.RationalTime(0, 30), otio.opentime.RationalTime(remaining * 30, 30))))
             timeline.tracks.append(narration_track)
+        if music_id:
+            music_path = media_path(music_id)
+            music_track = otio.schema.Track(name='Music', kind=otio.schema.TrackKind.Audio)
+            music_track.append(otio.schema.Clip(
+                name=music_path.name,
+                media_reference=otio.schema.ExternalReference(target_url=music_path.as_uri()),
+                source_range=otio.opentime.TimeRange(otio.opentime.RationalTime(0, 30),
+                                                    otio.opentime.RationalTime(elapsed * 30, 30))))
+            timeline.tracks.append(music_track)
         otio.adapters.write_to_file(timeline, str(folder / "timeline.otio"))
         def srt_time(seconds):
             ms = round(seconds * 1000)
@@ -1187,29 +1386,87 @@ def render(job_id, clips, transition="cut", final=False):
                 "".join(f"{i}\n{srt_time(start)} --> {srt_time(end)}\n{text}\n\n"
                         for i, (start, end, text) in enumerate(script_lines, 1)), encoding="utf-8")
         manifest = attempt / "concat.txt"
-        manifest.write_text("".join("file '" + p.as_posix().replace("'", "'\\''") + "'\n" for p in segments),
-                            encoding="utf-8")
         output = folder / ("final.mp4" if final else "preview.mp4")
         staged_output = attempt / output.name
-        subprocess.run([ffmpeg(), "-y", "-f", "concat", "-safe", "0", "-i", str(manifest),
-                        "-c", "copy", str(staged_output)], check=True, capture_output=True, timeout=600)
-        if narration_id:
+        if transition == "xfade" and len(segments) > 1:
+            cmd = [ffmpeg(), "-y"]
+            for seg in segments:
+                cmd += ["-i", str(seg)]
+            fc_parts = []
+            cum_len = durations[0]
+            prev_v, prev_a = "[0:v]", "[0:a]"
+            for idx in range(1, len(segments)):
+                td = xfade_overlaps[idx - 1]
+                offset = max(0.0, round(cum_len - td, 4))
+                out_v, out_a = f"[v{idx}]", f"[a{idx}]"
+                fc_parts.append(f"{prev_v}[{idx}:v]xfade=transition=fade:duration={td}:offset={offset}{out_v}")
+                fc_parts.append(f"{prev_a}[{idx}:a]acrossfade=d={td}{out_a}")
+                prev_v, prev_a = out_v, out_a
+                cum_len = round(cum_len + durations[idx] - td, 4)
+            cmd += ["-filter_complex", ";".join(fc_parts), "-map", prev_v, "-map", prev_a,
+                    "-t", str(total_duration), "-c:v", "libx264", "-preset", "veryfast",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", str(staged_output)]
+            subprocess.run(cmd, check=True, capture_output=True, timeout=600)
+        else:
+            manifest.write_text("".join("file '" + p.as_posix().replace("'", "'\\''") + "'\n" for p in segments),
+                                encoding="utf-8")
+            subprocess.run([ffmpeg(), "-y", "-f", "concat", "-safe", "0", "-i", str(manifest),
+                            "-c", "copy", str(staged_output)], check=True, capture_output=True, timeout=600)
+        overlay_file = None
+        if (burn_captions and captions) or title_text.strip():
+            overlay_file = attempt / "overlays.ass"
+            _write_ass_overlays(overlay_file, captions if burn_captions else [],
+                                title_text=title_text, title_duration=title_duration,
+                                total_duration=elapsed)
+            (folder / "overlays.ass").write_text(overlay_file.read_text(encoding="utf-8"), encoding="utf-8")
+        needs_audio_pass = bool(narration_id or music_id or source_audio_gain != 1 or loudness_target is not None)
+        if needs_audio_pass or overlay_file:
             mixed_output = attempt / ("mixed-" + output.name)
-            delay_ms = round(narration_start * 1000)
-            filters = (f"[0:a:0]volume={source_audio_gain},apad,atrim=duration={elapsed}[base];"
-                       f"[1:a:0]volume={narration_gain},adelay={delay_ms}:all=1,apad,atrim=duration={elapsed}[voice];"
-                       "[base][voice]amix=inputs=2:normalize=0,alimiter=limit=0.95[mix]")
-            subprocess.run([ffmpeg(), "-y", "-i", str(staged_output), "-i", str(media_path(narration_id)),
-                            "-filter_complex", filters, "-map", "0:v:0", "-map", "[mix]",
-                            "-t", str(elapsed), "-c:v", "copy", "-c:a", "aac", str(mixed_output)],
-                           check=True, capture_output=True, timeout=600)
-            staged_output.unlink()
-            staged_output = mixed_output
-        elif source_audio_gain != 1:
-            mixed_output = attempt / ("mixed-" + output.name)
-            subprocess.run([ffmpeg(), "-y", "-i", str(staged_output), '-filter:a',
-                            f'volume={source_audio_gain},alimiter=limit=0.95', '-c:v', 'copy',
-                            '-c:a', 'aac', str(mixed_output)], check=True, capture_output=True, timeout=600)
+            cmd = [ffmpeg(), "-y", "-i", str(staged_output)]
+            filter_parts = []
+            mix_inputs = ["[base]"]
+            filter_parts.append(f"[0:a:0]volume={source_audio_gain},apad,atrim=duration={elapsed}[base]")
+            next_input = 1
+            if narration_id:
+                cmd += ["-i", str(media_path(narration_id))]
+                delay_ms = round(narration_start * 1000)
+                if music_id:
+                    filter_parts.append(
+                        f"[{next_input}:a:0]volume={narration_gain},adelay={delay_ms}:all=1,"
+                        f"apad,atrim=duration={elapsed},asplit=2[voice][voice_sc]")
+                else:
+                    filter_parts.append(
+                        f"[{next_input}:a:0]volume={narration_gain},adelay={delay_ms}:all=1,"
+                        f"apad,atrim=duration={elapsed}[voice]")
+                mix_inputs.append("[voice]")
+                next_input += 1
+            if music_id:
+                cmd += ["-stream_loop", "-1", "-i", str(media_path(music_id))]
+                fade_d = min(1.0, elapsed / 2.0)
+                fade_st = max(0.0, elapsed - fade_d)
+                music_chain = (f"[{next_input}:a:0]atrim=duration={elapsed},asetpts=PTS-STARTPTS,"
+                               f"volume={music_gain},afade=t=out:st={fade_st}:d={fade_d}")
+                if narration_id:
+                    filter_parts.append(music_chain + "[music_raw]")
+                    filter_parts.append(
+                        "[music_raw][voice_sc]sidechaincompress=threshold=0.04:ratio=6:attack=40:release=350[music]")
+                else:
+                    filter_parts.append(music_chain + "[music]")
+                mix_inputs.append("[music]")
+                next_input += 1
+            post_audio = f"amix=inputs={len(mix_inputs)}:normalize=0" if len(mix_inputs) > 1 else ""
+            if loudness_target is not None:
+                post_audio = (post_audio + "," if post_audio else "") + f"loudnorm=I={loudness_target}:TP=-1.5:LRA=11"
+            post_audio = (post_audio + "," if post_audio else "") + "alimiter=limit=0.95"
+            filter_parts.append("".join(mix_inputs) + post_audio + "[mix]")
+            cmd += ["-filter_complex", ";".join(filter_parts), "-map", "0:v:0", "-map", "[mix]", "-t", str(elapsed)]
+            if overlay_file:
+                cmd += ["-vf", f"ass='{_ffmpeg_filter_path(overlay_file)}'",
+                        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
+            else:
+                cmd += ["-c:v", "copy"]
+            cmd += ["-c:a", "aac", "-ar", "48000", "-ac", "2", str(mixed_output)]
+            subprocess.run(cmd, check=True, capture_output=True, timeout=600)
             staged_output.unlink()
             staged_output = mixed_output
         technical = inspect_render(staged_output, elapsed)
@@ -1224,6 +1481,8 @@ def render(job_id, clips, transition="cut", final=False):
             for segment in segments:
                 segment.unlink(missing_ok=True)
             manifest.unlink(missing_ok=True)
+            if overlay_file:
+                overlay_file.unlink(missing_ok=True)
             attempt.rmdir()
         except OSError:
             pass
@@ -1247,9 +1506,20 @@ def create_job(body: EditRequest, tasks: BackgroundTasks):
                                   (clip.media_id,)).fetchone()
             if not analysis:
                 raise HTTPException(400, "Analyze every clip before creating an edit")
-            if clip.end <= clip.start or clip.end > analysis["duration"] + 0.05:
+            meta_row = db.execute("SELECT metadata FROM media_metadata WHERE media_id=?",
+                                  (clip.media_id,)).fetchone()
+            meta = json.loads(meta_row["metadata"]) if meta_row else {}
+            if meta.get("kind") == "image":
+                duration = clip.end - clip.start
+                if clip.start != 0 or duration < 0.5 or duration > MAX_PHOTO_DURATION:
+                    raise HTTPException(400, f"Photo clips must start at 0 and last 0.5–{MAX_PHOTO_DURATION:g} seconds")
+            elif clip.end <= clip.start or clip.end > analysis["duration"] + 0.05:
                 raise HTTPException(400, "Clip range is outside the media duration")
-        validate_voiceover(db, body.narration_media_id, body.clips, body.narration_start)
+        durations = [clip.end - clip.start for clip in body.clips]
+        _, total_duration = (_compute_xfade_schedule(durations, body.transition_duration)
+                             if body.transition == "xfade" else ([], sum(durations)))
+        validate_voiceover(db, body.narration_media_id, body.clips, body.narration_start, total_duration)
+        validate_audio_media(db, body.music_media_id, "Music")
         job_id = str(uuid.uuid4())
         db.execute("INSERT INTO jobs(id,request_id,state,request) VALUES (?,?,?,?)",
                    (job_id, body.request_id, "queued", data))
@@ -1396,7 +1666,7 @@ def preview(job_id: str):
 @app.get("/jobs/{job_id}/files/{name}")
 def project_file(job_id: str, name: str):
     get_job(job_id)
-    if name not in ("timeline.otio", "captions.srt", "edit-plan.json", "planned-narration.srt", "technical-review.json"):
+    if name not in ("timeline.otio", "captions.srt", "overlays.ass", "edit-plan.json", "planned-narration.srt", "technical-review.json"):
         raise HTTPException(404, "File not found")
     path = project_dir(job_id) / name
     if not path.is_file():
@@ -1422,7 +1692,8 @@ def approve(job_id: str, review: Review, tasks: BackgroundTasks):
         if not plan_file.is_file():
             raise HTTPException(409, "The edit plan is missing")
         plan = json.loads(plan_file.read_text(encoding="utf-8"))
-        clips = [Clip(**clip) for clip in plan["clips"]]
+        for clip in plan["clips"]:
+            Clip(**clip)
         db.execute("INSERT OR REPLACE INTO reviews(job_id,decision,notes) VALUES (?,?,?)",
                    (job_id, "approved", json.dumps({'notes': review.notes, 'preview_sha256': actual})))
         updated = db.execute("UPDATE jobs SET state='exporting' WHERE id=? AND state='needs_review'",
@@ -1476,8 +1747,13 @@ def revise(job_id: str, body: EditRequest, tasks: BackgroundTasks, clear_voiceov
             body = body.model_copy(update={"narration_media_id": job_voiceover(db, job_id)})
         previous_settings = json.loads(row['request'])
         preserved = {name: previous_settings[name] for name in
-                     ('narration_start', 'narration_gain', 'source_audio_gain')
+                     ('narration_start', 'narration_gain', 'source_audio_gain',
+                      'framing', 'transition_duration', 'photo_motion',
+                      'burn_captions', 'caption_items', 'title_text', 'title_duration',
+                      'music_media_id', 'music_gain', 'loudness_target_lufs')
                      if name not in body.model_fields_set and name in previous_settings}
+        if 'caption_items' in preserved:
+            preserved['caption_items'] = [CaptionItem(**item) for item in preserved['caption_items']]
         if preserved:
             body = body.model_copy(update=preserved)
     result = create_job(body, tasks)

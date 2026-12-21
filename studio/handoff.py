@@ -116,11 +116,12 @@ def make_router(connect, projects):
     @router.get('/handoffs/{handoff_id}/file')
     def get_file(handoff_id: str):
         with connect() as db:
-            row = db.execute('SELECT path FROM edit_handoffs WHERE id=?', (handoff_id,)).fetchone()
+            row = db.execute('SELECT job_id,path FROM edit_handoffs WHERE id=?', (handoff_id,)).fetchone()
         if not row:
             raise HTTPException(404, 'Handoff not found')
         path = Path(row['path']).resolve()
-        if not path.is_relative_to(projects.resolve()) or not path.is_file():
+        allowed_dir = Path(projects(row['job_id'])).resolve()
+        if not path.is_relative_to(allowed_dir) or not path.is_file():
             raise HTTPException(404, 'Handoff file is unavailable')
         return FileResponse(path, filename=path.name, media_type='application/zip')
     return router

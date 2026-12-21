@@ -436,7 +436,8 @@ def make_router(content_root):
                 "<p>Permission changes are reflected after the next successful automatic paired Camera sync. "
                 "Revoke the paired device here to hide its catalogue entries immediately.</p><ul>" +
                 (scope_summary or '<li>No Camera scope check recorded.</li>') + "</ul>"
-                "<p><a href='/phone-media/candidates'>Technical suggestions</a> · "
+                "<p><a href='/phone-media/smart-review'><strong>Smart AI sort &amp; batch review</strong></a> · "
+                "<a href='/phone-media/candidates'>Technical suggestions</a> · "
                 "<a href='/phone-media/review-suggestions'>Media review</a> · "
                 "<a href='/phone-media/usb-review'>USB AI review</a> · "
                 "<a href='/phone-media/similar'>Similar previews</a> · "
@@ -1794,6 +1795,67 @@ def make_router(content_root):
             return {'path': str(path), 'sha256': body.preview_sha256}
         except (OSError, ValueError, KeyError, RuntimeError):
             raise HTTPException(409, 'Export is unavailable or does not match') from None
+
+    class BatchReview(BaseModel):
+        items: list[Analyse] = Field(min_length=1, max_length=200)
+        decision: str = Field(max_length=20)
+
+    embed_lock = threading.Lock()
+
+    @router.get('/phone-media/smart-review', response_class=HTMLResponse)
+    def smart_review_page():
+        from .smart_review_ui import render_smart_review_page
+        return render_smart_review_page(csrf)
+
+    @router.get('/phone-media/smart-review/data')
+    def smart_review_data(view: str = 'unwanted', folder: str = '', limit: int = 120):
+        if view not in ('unwanted', 'keep', 'uncertain', 'stacks'):
+            raise HTTPException(400, 'Invalid view')
+        if folder and folder not in ('Camera', 'Screenshots', 'Downloads', 'Messaging', 'Other', 'Selected'):
+            raise HTTPException(400, 'Invalid folder')
+        from .smart_ranker import SmartRanker
+        catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        ranker = SmartRanker(root, catalogue)
+        return ranker.score_and_group(
+            view=view,
+            folder=folder or None,
+            limit=max(1, min(int(limit), 300)),
+        )
+
+    @router.post('/phone-media/smart-review/embed')
+    def smart_review_embed(request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        if not embed_lock.acquire(blocking=False):
+            raise HTTPException(409, 'Visual indexing is already running')
+        try:
+            from .smart_ranker import SmartRanker
+            catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+            ranker = SmartRanker(root, catalogue)
+            return ranker.embed_missing(limit=25)
+        except FileNotFoundError:
+            raise HTTPException(503, 'SigLIP 2 model is not installed') from None
+        finally:
+            embed_lock.release()
+
+    @router.post('/phone-media/smart-review/batch-review')
+    def smart_review_batch(body: BatchReview, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        if body.decision not in ('keep', 'protect', 'unwanted', 'later'):
+            raise HTTPException(400, 'Invalid decision')
+        catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        saved = 0
+        skipped = 0
+        for item in body.items:
+            try:
+                catalogue.review_item(item.device, item.volume, item.media_id, item.revision, body.decision)
+                saved += 1
+            except ValueError:
+                skipped += 1
+        return {'saved': saved, 'skipped': skipped, 'decision': body.decision}
 
     @router.get('/phone-media/frame')
     def frame(device: str, volume: str, media_id: str, sample_time: float):

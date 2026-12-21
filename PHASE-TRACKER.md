@@ -14,7 +14,7 @@ The imported clip was submitted through the existing n8n mixed-source assembly f
 
 Google AI Studio created a free-tier API key on the selected account. The user deferred focus on video-generation billing. The Flow subscription and credits do not establish API billing. No Google API generation or API spend has been authorized.
 
-Control is through the Codex app in this project. n8n coordinates production. The standalone n8n chat was unpublished and archived. The user directs and approves creative choices; paid Higgsfield generation requires approval of the specific quote. Publishing is deferred. Cloud use for creative context is allowed. Lumen is not an implementation target.
+Control is through an assistant-agnostic workflow in this project (Codex, Antigravity, or connected Gemini). n8n coordinates production. The standalone n8n chat was unpublished and archived. The user directs and approves creative choices; output targets a near-final, publishable vertical Reel (mixed photos + videos, voiceover, burned-in captions, audio polish). Automation uses Flow imports and local tools for now (no paid video-gen APIs). For Phone Media, wireless Tailscale is preferred over USB for ongoing shortlisting and cleanup review. `Social media account Mochi` is a normal Business account video folder. Publishing is deferred. Lumen is not an implementation target.
 
 | Phase | Current state | Remaining acceptance work |
 | --- | --- | --- |

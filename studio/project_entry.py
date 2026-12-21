@@ -27,8 +27,10 @@ def request(method, url, body=None):
 
 
 def validate_private_edit(body):
-    allowed = {'request_id', 'clips', 'transition', 'narration_media_id',
-               'narration_start', 'narration_gain', 'source_audio_gain'}
+    allowed = {'request_id', 'clips', 'transition', 'transition_duration', 'framing',
+               'photo_motion', 'burn_captions', 'narration_media_id',
+               'narration_start', 'narration_gain', 'source_audio_gain',
+               'music_media_id', 'music_gain', 'loudness_target_lufs'}
     if not isinstance(body, dict) or set(body) - allowed:
         raise ValueError('Private edits accept only the documented edit fields')
     if not isinstance(body.get('request_id'), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', body['request_id']):
@@ -44,15 +46,24 @@ def validate_private_edit(body):
         for name in ('start', 'end'):
             if isinstance(clip[name], bool) or not isinstance(clip[name], (int, float)) or not math.isfinite(clip[name]):
                 raise ValueError('Clip times must be finite numbers')
-    if body.get('transition', 'cut') not in ('cut', 'fade'):
-        raise ValueError('Choose a cut or fade transition')
-    narration = body.get('narration_media_id')
-    if narration is not None and (not isinstance(narration, str) or not re.fullmatch(r'[a-f0-9-]{36}', narration)):
-        raise ValueError('Use a private Studio narration ID')
-    for name in ('narration_start', 'narration_gain', 'source_audio_gain'):
-        if name in body and (isinstance(body[name], bool) or not isinstance(body[name], (int, float))
-                             or not math.isfinite(body[name])):
-            raise ValueError('Audio settings must be finite numbers')
+    if body.get('transition', 'cut') not in ('cut', 'fade', 'xfade'):
+        raise ValueError('Choose a cut, fade, or xfade transition')
+    if body.get('framing', 'fit') not in ('fit', 'fill'):
+        raise ValueError('Choose fit or fill framing')
+    for name in ('photo_motion', 'burn_captions'):
+        if name in body and not isinstance(body[name], bool):
+            raise ValueError('Boolean options must be true or false')
+    for name in ('narration_media_id', 'music_media_id'):
+        media_ref = body.get(name)
+        if media_ref is not None and (not isinstance(media_ref, str) or not re.fullmatch(r'[a-f0-9-]{36}', media_ref)):
+            raise ValueError('Use a private Studio media ID')
+    for name in ('transition_duration', 'narration_start', 'narration_gain',
+                 'source_audio_gain', 'music_gain', 'loudness_target_lufs'):
+        if name in body and body[name] is not None and (
+            isinstance(body[name], bool) or not isinstance(body[name], (int, float))
+            or not math.isfinite(body[name])
+        ):
+            raise ValueError('Audio and timing settings must be finite numbers')
     return body
 
 
@@ -74,7 +85,7 @@ def main():
     revise.add_argument('job_id')
     revise.add_argument('edit_file')
     revise.add_argument('--clear-voiceover', action='store_true')
-    prepare = commands.add_parser('prepare', help='Register and analyse a local clip or the videos in a folder')
+    prepare = commands.add_parser('prepare', help='Register and analyse local videos or photos in a file or folder')
     prepare.add_argument('path')
     commands.add_parser('voices', help='List installed local narration voices')
     narration = commands.add_parser('narrate', help='Generate supplied narration locally without rewriting it')
@@ -122,15 +133,15 @@ def main():
         result = request('POST', url, edit_body)
     elif args.command == 'prepare':
         path = Path(args.path).resolve()
-        video_types = {'.mp4', '.mov', '.m4v', '.mkv', '.webm'}
-        paths = sorted((p for p in path.iterdir() if p.is_file() and p.suffix.lower() in video_types),
+        supported_types = {'.mp4', '.mov', '.m4v', '.mkv', '.webm', '.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'}
+        paths = sorted((p for p in path.iterdir() if p.is_file() and p.suffix.lower() in supported_types),
                        key=lambda p: p.name.casefold()) if path.is_dir() else [path]
         if not paths or len(paths) > 30:
-            raise ValueError('Select between one and 30 local videos')
+            raise ValueError('Select between one and 30 local videos or photos')
         result = []
         for source in paths:
-            if source.suffix.lower() not in video_types:
-                raise ValueError('Select a supported video')
+            if source.suffix.lower() not in supported_types:
+                raise ValueError('Select a supported video or photo')
             media = request('POST', worker + '/media/import-local', {'path': str(source.resolve())})
             details = request('POST', worker + '/media/' + quote(media['id'], safe='') + '/analyze')
             result.append({'name': source.name, 'media': media, 'analysis': details})

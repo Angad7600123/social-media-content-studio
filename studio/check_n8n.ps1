@@ -145,8 +145,9 @@ try {
             $revisionUri = 'http://127.0.0.1:15678/form/c0c7bfb8-653d-46e1-ad99-1cf780f3a361'
             $revisionStatus = & curl.exe -s -o NUL -w '%{http_code}' -F ("field-0=$jobId") --form-string ("field-1=$json") -F 'field-2=Shorter opening' $revisionUri
             if ($revisionStatus -notin @('200','302','303')) { throw "Revision form returned HTTP $revisionStatus" }
+            $previewJob = Invoke-RestMethod "http://127.0.0.1:18765/jobs/$jobId"
             $reviewUri = 'http://127.0.0.1:15678/form/9e6f3b12-07d4-4a17-889a-bd27976645e2'
-            $reviewStatus = & curl.exe -s -o NUL -w '%{http_code}' -F ("field-0=$jobId") -F 'field-1=Test review' $reviewUri
+            $reviewStatus = & curl.exe -s -o NUL -w '%{http_code}' -F ("field-0=$jobId") -F ("field-1=" + $previewJob.preview_sha256) -F 'field-2=Test review' $reviewUri
             if ($reviewStatus -notin @('200','302','303')) { throw "Review form returned HTTP $reviewStatus" }
             $job = Invoke-RestMethod "http://127.0.0.1:18765/jobs/$jobId"
             if ($job.state -ne 'completed' -or -not (Test-Path -LiteralPath $job.output)) {

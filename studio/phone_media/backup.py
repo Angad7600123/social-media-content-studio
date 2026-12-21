@@ -12,6 +12,7 @@ from pathlib import Path
 DATABASES = {
     'catalogue.sqlite': 'Metadata/catalogue.sqlite',
     'local-categories.sqlite': 'Metadata/local-categories.sqlite',
+    'smart-ranker.sqlite': 'Metadata/smart-ranker.sqlite',
     'usb-review.sqlite': 'Metadata/usb-review.sqlite',
     'usb-progress.sqlite': 'Metadata/usb-progress.sqlite',
     'private-studio.sqlite': 'Metadata/PrivateStudio/studio.sqlite',

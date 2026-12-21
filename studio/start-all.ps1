@@ -1,12 +1,20 @@
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $projectRoot '.venv313\Scripts\python.exe'
-$n8n = 'C:\Users\singh\AppData\Roaming\npm\node_modules\n8n\bin\n8n'
-$env:STUDIO_ROOT = 'C:\Users\singh\Documents\n8n\studio-data'
+$n8n = Join-Path $env:APPDATA 'npm\node_modules\n8n\bin\n8n'
+$nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
+if (-not $nodeExe) {
+    $nodeExe = Join-Path $env:ProgramFiles 'nodejs\node.exe'
+}
+if (-not $env:STUDIO_ROOT) {
+    $env:STUDIO_ROOT = Join-Path $env:USERPROFILE 'Documents\n8n\studio-data'
+}
 if (-not $env:STUDIO_CONTENT_ROOT) {
     $env:STUDIO_CONTENT_ROOT = [Environment]::GetEnvironmentVariable('STUDIO_CONTENT_ROOT', 'User')
 }
-$env:N8N_USER_FOLDER = 'C:\Users\singh\Documents\n8n\data'
+if (-not $env:N8N_USER_FOLDER) {
+    $env:N8N_USER_FOLDER = Join-Path $env:USERPROFILE 'Documents\n8n\data'
+}
 $env:N8N_LISTEN_ADDRESS = '127.0.0.1'
 $env:N8N_DIAGNOSTICS_ENABLED = 'false'
 $env:OLLAMA_HOST = '127.0.0.1:11434'
@@ -21,7 +29,7 @@ if ((Test-Path -LiteralPath $phoneAutostart) -and $env:STUDIO_CONTENT_ROOT) {
     }
     if ($LASTEXITCODE -ne 0) { Write-Warning 'The optional paired phone receiver did not start.' }
 }
-$ollama = 'C:\Users\singh\AppData\Local\Programs\Ollama\ollama.exe'
+$ollama = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
 
 function Test-LocalService($uri) {
     try {
@@ -34,7 +42,7 @@ if (-not (Test-LocalService 'http://127.0.0.1:8765/health')) {
     Start-Process -FilePath $python -ArgumentList @('-m', 'uvicorn', 'studio.app:app', '--host', '127.0.0.1', '--port', '8765') -WorkingDirectory $projectRoot -WindowStyle Hidden
 }
 if (-not (Test-LocalService 'http://127.0.0.1:5678/healthz/readiness')) {
-    Start-Process -FilePath 'C:\Program Files\nodejs\node.exe' -ArgumentList @(('"' + $n8n + '"'), 'start') -WorkingDirectory $projectRoot -WindowStyle Hidden
+    Start-Process -FilePath $nodeExe -ArgumentList @(('"' + $n8n + '"'), 'start') -WorkingDirectory $projectRoot -WindowStyle Hidden
 }
 if ((Test-Path -LiteralPath $ollama) -and -not (Test-LocalService 'http://127.0.0.1:11434/api/tags')) {
     Start-Process -FilePath $ollama -ArgumentList 'serve' -WindowStyle Hidden
