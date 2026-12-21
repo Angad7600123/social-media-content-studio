@@ -28,6 +28,23 @@ class RemoteWork:
             db.execute('''CREATE TABLE IF NOT EXISTS all_folder_requests (
                 id TEXT PRIMARY KEY, device TEXT NOT NULL, expires INTEGER NOT NULL,
                 completed INTEGER NOT NULL DEFAULT 0, folders TEXT NOT NULL)''')
+            db.execute('''CREATE TABLE IF NOT EXISTS original_requests (
+                id TEXT PRIMARY KEY, device TEXT NOT NULL, expires INTEGER NOT NULL,
+                completed INTEGER NOT NULL DEFAULT 0, volume TEXT NOT NULL, asset_id TEXT NOT NULL,
+                revision TEXT NOT NULL, size INTEGER NOT NULL)''')
+
+    @staticmethod
+    def _expire(db, now):
+        db.execute('DELETE FROM original_requests WHERE expires < ?', (now,))
+        db.execute('DELETE FROM all_folder_requests WHERE expires < ?', (now,))
+        db.execute('DELETE FROM request_assets WHERE request_id IN (SELECT id FROM requests WHERE expires < ?)', (now,))
+        db.execute('DELETE FROM requests WHERE expires < ?', (now,))
+
+    @staticmethod
+    def _pending_count(db, device):
+        return db.execute('''SELECT (SELECT COUNT(*) FROM requests WHERE device=? AND completed=0) +
+            (SELECT COUNT(*) FROM all_folder_requests WHERE device=? AND completed=0) +
+            (SELECT COUNT(*) FROM original_requests WHERE device=? AND completed=0)''', (device, device, device)).fetchone()[0]
 
     def enqueue_scan(self, device, scope='camera', folders=None):
         if not re.fullmatch(r'[a-f0-9-]{36}', device):
@@ -41,9 +58,7 @@ class RemoteWork:
         now = int(time.time())
         with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            db.execute('DELETE FROM all_folder_requests WHERE expires < ?', (now,))
-            db.execute('DELETE FROM request_assets WHERE request_id IN (SELECT id FROM requests WHERE expires < ?)', (now,))
-            db.execute('DELETE FROM requests WHERE expires < ?', (now,))
+            self._expire(db, now)
             if scope == 'all':
                 existing = db.execute('SELECT id,folders FROM all_folder_requests WHERE device=? AND completed=0', (device,)).fetchone()
                 if existing and json.loads(existing[1]) != folders:
@@ -53,8 +68,7 @@ class RemoteWork:
                     WHERE r.device=? AND r.completed=0 AND a.request_id IS NULL''', (device,)).fetchone()
             if existing:
                 return existing[0]
-            if db.execute('''SELECT (SELECT COUNT(*) FROM requests WHERE device=? AND completed=0) +
-                (SELECT COUNT(*) FROM all_folder_requests WHERE device=? AND completed=0)''', (device, device)).fetchone()[0] >= 10:
+            if self._pending_count(db, device) >= 10:
                 raise ValueError('Too many pending requests')
             work_id = str(uuid.uuid4())
             if scope == 'all':
@@ -72,42 +86,65 @@ class RemoteWork:
         now = int(time.time())
         with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            db.execute('DELETE FROM all_folder_requests WHERE expires < ?', (now,))
-            db.execute('DELETE FROM request_assets WHERE request_id IN (SELECT id FROM requests WHERE expires < ?)', (now,))
-            db.execute('DELETE FROM requests WHERE expires < ?', (now,))
+            self._expire(db, now)
             existing = db.execute('''SELECT r.id FROM requests r JOIN request_assets a ON a.request_id=r.id
                 WHERE r.device=? AND r.completed=0 AND a.asset_id=? AND a.revision=? AND a.size=?''',
                 (device, asset_id, revision, size)).fetchone()
             if existing:
                 return existing[0]
-            if db.execute('''SELECT (SELECT COUNT(*) FROM requests WHERE device=? AND completed=0) +
-                (SELECT COUNT(*) FROM all_folder_requests WHERE device=? AND completed=0)''', (device, device)).fetchone()[0] >= 10:
+            if self._pending_count(db, device) >= 10:
                 raise ValueError('Too many pending requests')
             work_id = str(uuid.uuid4())
             db.execute('INSERT INTO requests(id,device,expires) VALUES(?,?,?)', (work_id, device, now + 3600))
             db.execute('INSERT INTO request_assets VALUES(?,?,?,?)', (work_id, asset_id, revision, size))
             return work_id
 
-    def pending(self, device, supports_all=False):
+    def enqueue_original(self, device, volume, asset_id, revision, size):
+        if (not re.fullmatch(r'[a-f0-9-]{36}', device) or volume != 'selection' or
+                not re.fullmatch(r'[a-f0-9]{64}', asset_id) or not revision or len(revision) > 200 or
+                not isinstance(size, int) or not 0 < size <= 2_000_000_000):
+            raise ValueError('Invalid original request')
+        now = int(time.time())
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            self._expire(db, now)
+            existing = db.execute('''SELECT id FROM original_requests WHERE device=? AND volume=? AND asset_id=?
+                AND revision=? AND size=? AND completed=0''', (device, volume, asset_id, revision, size)).fetchone()
+            if existing:
+                return existing[0]
+            if self._pending_count(db, device) >= 10:
+                raise ValueError('Too many pending requests')
+            work_id = str(uuid.uuid4())
+            db.execute('''INSERT INTO original_requests(id,device,expires,volume,asset_id,revision,size)
+                VALUES(?,?,?,?,?,?,?)''', (work_id, device, now + 3600, volume, asset_id, revision, size))
+            return work_id
+
+    def pending(self, device, supports_all=False, supports_original=False):
         with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
             db.execute('''INSERT INTO device_checks(device,checked_at) VALUES(?,?)
                           ON CONFLICT(device) DO UPDATE SET checked_at=excluded.checked_at''',
                        (device, int(time.time())))
-            row = db.execute('''SELECT id,asset_id,revision,size,action,folders FROM (
-                SELECT r.id,a.asset_id,a.revision,a.size,NULL AS action,NULL AS folders,r.expires AS expires FROM requests r
+            row = db.execute('''SELECT id,asset_id,revision,size,action,folders,volume FROM (
+                SELECT r.id,a.asset_id,a.revision,a.size,NULL AS action,NULL AS folders,NULL AS volume,r.expires AS expires FROM requests r
                 LEFT JOIN request_assets a ON a.request_id=r.id WHERE r.device=? AND r.completed=0 AND r.expires>=?
-                UNION ALL SELECT s.id,NULL,NULL,NULL,'scan_all',s.folders,s.expires FROM all_folder_requests s
-                WHERE s.device=? AND s.completed=0 AND s.expires>=? AND ?=1)
-                ORDER BY expires,id LIMIT 1''', (device, int(time.time()), device, int(time.time()), int(supports_all))).fetchone()
+                UNION ALL SELECT s.id,NULL,NULL,NULL,'scan_all',s.folders,NULL,s.expires FROM all_folder_requests s
+                WHERE s.device=? AND s.completed=0 AND s.expires>=? AND ?=1
+                UNION ALL SELECT o.id,o.asset_id,o.revision,o.size,'original_item',NULL,o.volume,o.expires FROM original_requests o
+                WHERE o.device=? AND o.completed=0 AND o.expires>=? AND ?=1)
+                ORDER BY expires,id LIMIT 1''', (device, int(time.time()), device, int(time.time()), int(supports_all),
+                device, int(time.time()), int(supports_original))).fetchone()
             if not row:
                 return None
             if row[1] is None:
                 if row[4] == 'scan_all':
                     return {'id': row[0], 'action': 'scan_all', 'folders': json.loads(row[5])}
                 return {'id': row[0], 'action': row[4] or 'scan_camera'}
+            if row[4] == 'original_item':
+                return {'id': row[0], 'action': 'original_item', 'volume': row[6],
+                        'asset_id': row[1], 'revision': row[2], 'size': row[3]}
             return {'id': row[0], 'action': 'preview_item', 'asset_id': row[1], 'revision': row[2], 'size': row[3]}
 
-    def complete(self, device, work_id):
+    def complete(self, device, work_id, original_received=False):
         if not re.fullmatch(r'[a-f0-9-]{36}', work_id):
             raise ValueError('Invalid request')
         with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
@@ -116,11 +153,15 @@ class RemoteWork:
             if not result.rowcount:
                 result = db.execute('''UPDATE all_folder_requests SET completed=1 WHERE id=? AND device=?
                                        AND expires>=?''', (work_id, device, int(time.time())))
+            if not result.rowcount and original_received:
+                result = db.execute('''UPDATE original_requests SET completed=1 WHERE id=? AND device=?
+                                       AND expires>=?''', (work_id, device, int(time.time())))
             if not result.rowcount:
                 raise ValueError('Request unavailable')
 
     def clear_device(self, device):
         with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.execute('DELETE FROM original_requests WHERE device=?', (device,))
             db.execute('DELETE FROM all_folder_requests WHERE device=?', (device,))
             db.execute('DELETE FROM request_assets WHERE request_id IN (SELECT id FROM requests WHERE device=?)', (device,))
             db.execute('DELETE FROM requests WHERE device=?', (device,))
@@ -128,6 +169,7 @@ class RemoteWork:
 
     def cancel_pending(self, device):
         with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.execute('DELETE FROM original_requests WHERE device=? AND completed=0', (device,))
             db.execute('DELETE FROM all_folder_requests WHERE device=? AND completed=0', (device,))
             db.execute('DELETE FROM request_assets WHERE request_id IN (SELECT id FROM requests WHERE device=? AND completed=0)', (device,))
             db.execute('DELETE FROM requests WHERE device=? AND completed=0', (device,))
@@ -144,6 +186,7 @@ class RemoteWork:
                 COALESCE(SUM(CASE WHEN completed=1 THEN 1 ELSE 0 END),0),
                 COALESCE(SUM(CASE WHEN completed=0 AND expires<? THEN 1 ELSE 0 END),0)
                 FROM (SELECT completed,expires FROM requests WHERE device=? UNION ALL
-                      SELECT completed,expires FROM all_folder_requests WHERE device=?)''',
-                (int(time.time()), int(time.time()), device, device)).fetchone()
+                      SELECT completed,expires FROM all_folder_requests WHERE device=? UNION ALL
+                      SELECT completed,expires FROM original_requests WHERE device=?)''',
+                (int(time.time()), int(time.time()), device, device, device)).fetchone()
             return {'pending': row[0], 'completed': row[1], 'expired': row[2]}

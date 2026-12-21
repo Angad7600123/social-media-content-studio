@@ -1,12 +1,17 @@
 package studio.phonemedia
 
 import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -64,7 +69,7 @@ object PairedClient {
             connection.setFixedLengthStreamingMode(body.size)
             connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
             connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
-            connection.setRequestProperty("X-Phone-Media-Protocol", "2")
+            connection.setRequestProperty("X-Phone-Media-Protocol", "3")
             connection.setRequestProperty("Content-Type", "application/json")
             connection.outputStream.use { it.write(body) }
             if (connection.responseCode != 200) error("Remote work request failed")
@@ -74,7 +79,7 @@ object PairedClient {
 
     fun pendingWork(context: Context): JSONObject? {
         val work = workRequest(context, "/work", "{}".toByteArray()).optJSONObject("work") ?: return null
-        if (work.optString("action") !in setOf("scan_camera", "scan_all", "preview_item")) error("Unsupported remote action")
+        if (work.optString("action") !in setOf("scan_camera", "scan_all", "preview_item", "original_item")) error("Unsupported remote action")
         val id = work.getString("id")
         require(id.matches(Regex("[a-f0-9-]{36}")))
         return work
@@ -107,7 +112,7 @@ object PairedClient {
             connection.setFixedLengthStreamingMode(file.length())
             connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
             connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
-            connection.setRequestProperty("X-Phone-Media-Protocol", "2")
+            connection.setRequestProperty("X-Phone-Media-Protocol", "3")
             if (workId != null) {
                 require(workId.matches(Regex("[a-f0-9-]{36}")))
                 connection.setRequestProperty("X-Work-Id", workId)
@@ -125,6 +130,66 @@ object PairedClient {
                 }
             }
             if (connection.responseCode != 200) error("Preview transfer failed")
+            connection.inputStream.close()
+        } finally { connection.disconnect() }
+    }
+
+    private fun openOriginal(context: Context, uri: Uri): java.io.InputStream? {
+        if (Build.VERSION.SDK_INT < 31) return context.contentResolver.openInputStream(uri)
+        val options = Bundle().apply { putBoolean(MediaStore.EXTRA_ACCEPT_ORIGINAL_MEDIA_FORMAT, true) }
+        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+        return context.contentResolver.openTypedAssetFileDescriptor(uri, mime, options)?.createInputStream()
+    }
+
+    fun sendRequestedOriginal(context: Context, uri: Uri, revision: String, size: Long,
+                              workId: String, stopped: () -> Boolean) {
+        require(size in 1L..2_000_000_000L && workId.matches(Regex("[a-f0-9-]{36}")))
+        require(MediaIdentity.revision(context, uri) == revision)
+        val media = MediaIdentity.mediaUri(context, uri) ?: error("Original media unavailable")
+        val original = MediaStore.setRequireOriginal(media)
+        val digest = MessageDigest.getInstance("SHA-256")
+        var length = 0L
+        openOriginal(context, original)?.use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                if (stopped()) error("Transfer stopped")
+                val count = input.read(buffer)
+                if (count < 0) break
+                length += count
+                require(length <= size)
+                digest.update(buffer, 0, count)
+            }
+        } ?: error("Original unavailable")
+        require(length == size && MediaIdentity.revision(context, uri) == revision)
+        require(pendingWork(context)?.optString("id") == workId)
+        val checksum = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val pairing = PairingStore.load(context) ?: error("Phone is not paired")
+        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, "/requested-original")
+        try {
+            connection.readTimeout = 300_000
+            connection.setFixedLengthStreamingMode(size)
+            connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
+            connection.setRequestProperty("X-Device", CameraScanner.deviceId(context))
+            connection.setRequestProperty("X-Phone-Media-Protocol", "3")
+            connection.setRequestProperty("X-Work-Id", workId)
+            connection.setRequestProperty("X-Original-SHA256", checksum)
+            connection.setRequestProperty("Content-Type", "application/octet-stream")
+            connection.outputStream.use { output ->
+                openOriginal(context, original)?.use { input ->
+                    val buffer = ByteArray(1024 * 1024)
+                    var sent = 0L
+                    while (true) {
+                        if (stopped()) error("Transfer stopped")
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        sent += count
+                        require(sent <= size)
+                        output.write(buffer, 0, count)
+                    }
+                    require(sent == size)
+                } ?: error("Original unavailable")
+            }
+            if (connection.responseCode != 200) error("Original transfer rejected")
             connection.inputStream.close()
         } finally { connection.disconnect() }
     }

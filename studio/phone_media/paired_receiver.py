@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import ssl
 import subprocess
@@ -186,7 +187,8 @@ def serve(address, port, content_root, stop_file=None):
                 try:
                     with transfer_lock:
                         pending = store.import_if_authorized(device, token,
-                            lambda: work.pending(device, supports_all=self.headers.get('X-Phone-Media-Protocol') == '2'))
+                            lambda: work.pending(device, supports_all=self.headers.get('X-Phone-Media-Protocol') in ('2', '3'),
+                                supports_original=self.headers.get('X-Phone-Media-Protocol') == '3'))
                     self.answer(200, {'work': pending})
                 except Exception:
                     self.send_error(403)
@@ -233,6 +235,77 @@ def serve(address, port, content_root, stop_file=None):
                 except Exception:
                     self.send_error(400, 'Hashes could not be recorded')
                 return
+            if self.path == '/requested-original':
+                if self.headers.get('X-Phone-Media-Protocol') != '3':
+                    self.send_error(400, 'Unsupported request')
+                    return
+                path = None
+                staged = None
+                recorded = False
+                try:
+                    from .receiver import EXTENSIONS, MAX_ORIGINAL
+                    from .transfer import stage_original
+                    work_id = self.headers.get('X-Work-Id', '')
+                    checksum = self.headers.get('X-Original-SHA256', '').lower()
+                    length = int(self.headers.get('Content-Length', '-1'))
+                    if (not re.fullmatch(r'[a-f0-9-]{36}', work_id) or
+                            not re.fullmatch(r'[a-f0-9]{64}', checksum) or not 0 < length <= MAX_ORIGINAL):
+                        raise ValueError('Invalid original request')
+                    requested = work.pending(device, supports_all=True, supports_original=True)
+                    if (not requested or requested['id'] != work_id or requested['action'] != 'original_item'
+                            or requested['size'] != length):
+                        raise ValueError('Original request expired or changed')
+                    identity = (device, requested['volume'], requested['asset_id'], requested['revision'])
+                    asset = catalogue.asset_revision(*identity)
+                    if asset['size'] != length or asset['mime'] not in EXTENSIONS:
+                        raise ValueError('Original is unavailable or unsupported')
+                    staging = root / '.Temporary' / 'Transfers'
+                    staging.mkdir(parents=True, exist_ok=True)
+                    if not staging.resolve().is_relative_to(root.resolve()):
+                        raise ValueError('Original staging unavailable')
+                    for old in staging.iterdir():
+                        if not re.fullmatch(r'remote-original-[a-z0-9_]+\.partial', old.name) or old.is_symlink():
+                            continue
+                        try:
+                            if old.is_file() and time.time() - old.stat().st_mtime > 24 * 3600:
+                                old.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    if shutil.disk_usage(staging).free < length * 3:
+                        raise ValueError('Not enough space for original staging')
+                    incoming = tempfile.NamedTemporaryFile(prefix='remote-original-', suffix='.partial', dir=staging, delete=False)
+                    path = Path(incoming.name)
+                    with incoming:
+                        remaining = length
+                        while remaining:
+                            if ((stop_file and Path(stop_file).exists()) or not store.authorized(device, token)
+                                    or work.pending(device, supports_all=True, supports_original=True) != requested):
+                                raise ValueError('Original request cancelled')
+                            part = self.rfile.read(min(remaining, 1024 * 1024))
+                            if not part:
+                                raise ValueError('Incomplete transfer')
+                            incoming.write(part)
+                            remaining -= len(part)
+                    with transfer_lock:
+                        if (not store.authorized(device, token) or (stop_file and Path(stop_file).exists()) or
+                                work.pending(device, supports_all=True, supports_original=True) != requested):
+                            raise ValueError('Original request cancelled')
+                        catalogue.asset_revision(*identity)
+                        staged = stage_original(path, checksum, staging, EXTENSIONS[asset['mime']])
+                        if work.pending(device, supports_all=True, supports_original=True) != requested:
+                            raise ValueError('Original request expired')
+                        catalogue.record_transfer(*identity, staged['sha256'], staged['path'])
+                        recorded = True
+                        work.complete(device, work_id, original_received=True)
+                    self.answer(200, {'received': True})
+                except Exception:
+                    if staged and not staged['existing'] and not recorded:
+                        Path(staged['path']).unlink(missing_ok=True)
+                    self.send_error(400, 'Original could not be received')
+                finally:
+                    if path:
+                        path.unlink(missing_ok=True)
+                return
             if self.path != '/preview-bundle':
                 self.send_error(404)
                 return
@@ -241,7 +314,8 @@ def serve(address, port, content_root, stop_file=None):
                 if work_id and not re.fullmatch(r'[a-f0-9-]{36}', work_id):
                     raise ValueError('Invalid work request')
                 if work_id:
-                    requested_work = work.pending(device, supports_all=self.headers.get('X-Phone-Media-Protocol') == '2')
+                    requested_work = work.pending(device, supports_all=self.headers.get('X-Phone-Media-Protocol') in ('2', '3'),
+                                                  supports_original=self.headers.get('X-Phone-Media-Protocol') == '3')
                     if not requested_work or requested_work['id'] != work_id:
                         raise ValueError('Work request expired or unavailable')
                 length = int(self.headers.get('Content-Length', '-1'))
@@ -293,7 +367,8 @@ def serve(address, port, content_root, stop_file=None):
                         if not store.authorized(device, token) or (stop_file and Path(stop_file).exists()):
                             raise ValueError('Pairing revoked')
                         if work_id:
-                            current_work = work.pending(device, supports_all=self.headers.get('X-Phone-Media-Protocol') == '2')
+                            current_work = work.pending(device, supports_all=self.headers.get('X-Phone-Media-Protocol') in ('2', '3'),
+                                                        supports_original=self.headers.get('X-Phone-Media-Protocol') == '3')
                             if not current_work or current_work != requested_work:
                                 raise ValueError('Work request expired or changed')
                         result = store.import_if_authorized(device, token,

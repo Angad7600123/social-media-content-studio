@@ -211,6 +211,26 @@ def make_router(content_root):
             raise HTTPException(400, 'Invalid device or request limit reached') from None
         return {'queued': True}
 
+    @router.post('/phone-media/request-original')
+    def request_original(body: Analyse, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from .paired_receiver import PairedStore
+        from .receiver import EXTENSIONS
+        from .remote_work import RemoteWork
+        if not any(entry['device'] == body.device for entry in PairedStore(root).devices()):
+            raise HTTPException(404, 'Paired device unavailable')
+        try:
+            item = Catalogue(root / 'Metadata' / 'catalogue.sqlite').asset_revision(
+                body.device, body.volume, body.media_id, body.revision)
+            if item['mime'] not in EXTENSIONS:
+                raise ValueError('Unsupported original format')
+            RemoteWork(root).enqueue_original(body.device, body.volume, body.media_id, body.revision, item['size'])
+        except ValueError:
+            raise HTTPException(409, 'Original changed, is unsupported, or cannot be queued') from None
+        return {'queued': True}
+
     @router.post('/phone-media/cancel-requests')
     def cancel_requests(body: Device, request: Request):
         if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
@@ -276,6 +296,7 @@ def make_router(content_root):
                         '<button type="button" data-skip="personal">Skip for personal</button> '
                         '<button type="button" data-skip="business">Skip for business</button> ')
             buttons += '<button type="button" data-receive="1">Receive this original</button> '
+            buttons += '<button type="button" data-request-original="1">Request this original remotely</button> '
             buttons += '<button type="button" data-request-preview="1">Request preview from phone</button> '
             buttons += '<button type="button" data-prepare="1">Prepare for private edit</button> '
             if item['studio_media_id'] or item['photo_path']:
@@ -537,6 +558,14 @@ def make_router(content_root):
                         headers:{'Content-Type':'application/json','X-Phone-Token':token},
                         body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision})});
                     row.querySelector('.message').textContent=response.ok ? ' Preview requested' : ' Could not request preview';
+                }));
+                document.querySelectorAll('button[data-request-original]').forEach(b => b.addEventListener('click', async () => {
+                    if (!confirm('Copy this specific original to the laptop over the paired private connection? It may include location and other metadata. The phone copy stays unchanged. The updated phone app needs original-media access, charging and unmetered Wi-Fi. The request expires after one hour. This feature has not yet been tested on the phone.')) return;
+                    const row=b.closest('li'), d=row.dataset;
+                    const response=await fetch('/phone-media/request-original', {method:'POST',
+                        headers:{'Content-Type':'application/json','X-Phone-Token':token},
+                        body:JSON.stringify({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision})});
+                    row.querySelector('.message').textContent=response.ok ? ' Original requested' : ' Original request unavailable; check the item and phone pairing';
                 }));
                 document.querySelectorAll('button[data-decision]').forEach(b => b.addEventListener('click', async () => {
                     const row=b.closest('li'), d=row.dataset;

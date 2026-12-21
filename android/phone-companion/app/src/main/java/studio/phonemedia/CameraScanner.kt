@@ -225,6 +225,20 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
             }
             val remoteId = inputData.getString("remote_work_id")
             if (remoteId != null && PairedClient.pendingWork(applicationContext)?.optString("id") != remoteId) return Result.success()
+            if (remoteId != null && inputData.getString("remote_action") == "original_item") {
+                if (applicationContext.checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    note("Original request needs media-location permission; open Android app permissions.")
+                    return Result.failure()
+                }
+                val assetId = inputData.getString("remote_asset_id") ?: return Result.failure()
+                val revision = inputData.getString("remote_revision") ?: return Result.failure()
+                val size = inputData.getLong("remote_size", -1)
+                val uri = CameraScanner.findRequestedPreview(applicationContext, assetId, revision, size)
+                    ?: run { note("Requested original is unavailable or changed."); return Result.failure() }
+                PairedClient.sendRequestedOriginal(applicationContext, uri, revision, size, remoteId) { isStopped }
+                note("Requested original sent to the paired laptop.")
+                return Result.success()
+            }
             if (remoteId != null && inputData.getString("remote_action") == "preview_item") {
                 val assetId = inputData.getString("remote_asset_id") ?: return Result.failure()
                 val revision = inputData.getString("remote_revision") ?: return Result.failure()
@@ -296,7 +310,8 @@ class RemotePollWorker(context: Context, params: WorkerParameters) : Worker(cont
         val id = work.getString("id")
         val action = work.getString("action")
         val input = Data.Builder().putString("remote_work_id", id).putString("remote_action", action)
-        if (action == "preview_item") {
+        if (action == "preview_item" || action == "original_item") {
+            if (action == "original_item") require(work.getString("volume") == "selection")
             input.putString("remote_asset_id", work.getString("asset_id"))
                 .putString("remote_revision", work.getString("revision"))
                 .putLong("remote_size", work.getLong("size"))
