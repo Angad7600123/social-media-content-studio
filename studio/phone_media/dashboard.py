@@ -1816,11 +1816,13 @@ def make_router(content_root):
         from .smart_ranker import SmartRanker
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
         ranker = SmartRanker(root, catalogue)
-        return ranker.score_and_group(
+        result = ranker.score_and_group(
             view=view,
             folder=folder or None,
             limit=max(1, min(int(limit), 300)),
         )
+        result['stats']['undo_count'] = catalogue.undo_count()
+        return result
 
     @router.post('/phone-media/smart-review/embed')
     def smart_review_embed(request: Request):
@@ -1847,15 +1849,26 @@ def make_router(content_root):
         if body.decision not in ('keep', 'protect', 'unwanted', 'later'):
             raise HTTPException(400, 'Invalid decision')
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        batch_id = uuid.uuid4().hex
         saved = 0
         skipped = 0
         for item in body.items:
             try:
-                catalogue.review_item(item.device, item.volume, item.media_id, item.revision, body.decision)
+                catalogue.review_item(item.device, item.volume, item.media_id, item.revision,
+                                      body.decision, batch_id=batch_id)
                 saved += 1
             except ValueError:
                 skipped += 1
-        return {'saved': saved, 'skipped': skipped, 'decision': body.decision}
+        return {'saved': saved, 'skipped': skipped, 'decision': body.decision,
+                'undo_count': catalogue.undo_count()}
+
+    @router.post('/phone-media/smart-review/undo')
+    def smart_review_undo(request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        return catalogue.undo_last_review()
 
     @router.get('/phone-media/frame')
     def frame(device: str, volume: str, media_id: str, sample_time: float):

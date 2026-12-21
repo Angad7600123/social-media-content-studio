@@ -125,6 +125,15 @@ class Catalogue:
                     revision TEXT NOT NULL, event_id TEXT NOT NULL,
                     PRIMARY KEY(device,volume,media_id,revision)
                 );
+                CREATE TABLE IF NOT EXISTS review_history (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    batch_id TEXT NOT NULL,
+                    device TEXT NOT NULL, volume TEXT NOT NULL, media_id TEXT NOT NULL,
+                    revision TEXT NOT NULL,
+                    prev_review TEXT NOT NULL, prev_protected INTEGER NOT NULL,
+                    new_decision TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
             """)
             db.execute('PRAGMA user_version=1')
 
@@ -363,23 +372,67 @@ class Catalogue:
             if not cur.rowcount:
                 raise KeyError(media_id)
 
-    def review_item(self, device, volume, media_id, revision, decision):
+    def review_item(self, device, volume, media_id, revision, decision, batch_id=None, record_history=True):
         if decision not in ('keep', 'protect', 'unwanted', 'later'):
             raise ValueError('Invalid decision')
         with self.connect() as db:
-            asset = db.execute('''SELECT protected FROM assets WHERE device=? AND volume=?
-                AND media_id=? AND revision=? AND available=1''',
+            db.execute('BEGIN IMMEDIATE')
+            asset = db.execute('''SELECT a.protected, COALESCE(n.review,'pending') AS review
+                FROM assets a LEFT JOIN notes n ON a.device=n.device AND a.volume=n.volume
+                  AND a.media_id=n.media_id AND a.revision=n.revision
+                WHERE a.device=? AND a.volume=? AND a.media_id=? AND a.revision=? AND a.available=1''',
                 (device, volume, str(media_id), str(revision))).fetchone()
             if asset is None:
                 raise ValueError('Asset changed or unavailable')
             if asset['protected'] and decision == 'unwanted':
                 raise ValueError('Protected items cannot be marked unwanted')
+            if record_history:
+                db.execute('''INSERT INTO review_history
+                    (batch_id, device, volume, media_id, revision, prev_review, prev_protected, new_decision)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', (
+                    batch_id or uuid.uuid4().hex, device, volume, str(media_id), str(revision),
+                    asset['review'], int(asset['protected']), decision))
             if decision == 'protect':
                 db.execute('UPDATE assets SET protected=1 WHERE device=? AND volume=? AND media_id=?',
                            (device, volume, str(media_id)))
             else:
                 db.execute('''UPDATE notes SET review=? WHERE device=? AND volume=? AND media_id=? AND revision=?''',
                            (decision, device, volume, str(media_id), str(revision)))
+
+    def undo_count(self):
+        with self.connect() as db:
+            return int(db.execute('SELECT COUNT(DISTINCT batch_id) FROM review_history').fetchone()[0])
+
+    def undo_last_review(self):
+        """Revert the most recent review action (single item or batch) in LIFO order."""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            last = db.execute(
+                'SELECT batch_id, new_decision FROM review_history ORDER BY seq DESC LIMIT 1'
+            ).fetchone()
+            if last is None:
+                return {'undone': 0, 'skipped': 0, 'remaining': 0, 'decision': None, 'names': []}
+            batch_id = last['batch_id']
+            decision = last['new_decision']
+            rows = db.execute('''SELECT seq, device, volume, media_id, revision, prev_review, prev_protected
+                FROM review_history WHERE batch_id=? ORDER BY seq DESC''', (batch_id,)).fetchall()
+            undone = 0
+            skipped = 0
+            for row in rows:
+                exists = db.execute('''SELECT 1 FROM assets WHERE device=? AND volume=?
+                    AND media_id=? AND revision=? AND available=1''',
+                    (row['device'], row['volume'], row['media_id'], row['revision'])).fetchone()
+                if not exists:
+                    skipped += 1
+                    continue
+                db.execute('UPDATE assets SET protected=? WHERE device=? AND volume=? AND media_id=?',
+                           (int(row['prev_protected']), row['device'], row['volume'], row['media_id']))
+                db.execute('''UPDATE notes SET review=? WHERE device=? AND volume=? AND media_id=? AND revision=?''',
+                           (row['prev_review'], row['device'], row['volume'], row['media_id'], row['revision']))
+                undone += 1
+            db.execute('DELETE FROM review_history WHERE batch_id=?', (batch_id,))
+            remaining = int(db.execute('SELECT COUNT(DISTINCT batch_id) FROM review_history').fetchone()[0])
+            return {'undone': undone, 'skipped': skipped, 'remaining': remaining, 'decision': decision}
 
     def set_description(self, device, volume, media_id, revision, description):
         with self.connect() as db:

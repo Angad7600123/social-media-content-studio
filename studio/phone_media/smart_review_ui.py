@@ -103,6 +103,7 @@ def render_smart_review_page(csrf_token):
         "<option value='Other'>Other</option>"
         "</select>"
         "<button type='button' id='btn-select-all'>Select all visible</button>"
+        "<button type='button' id='btn-undo' disabled title='Undo last action (Ctrl+Z)'>&#8617; Undo</button>"
         "<button type='button' id='btn-refresh'>Refresh</button>"
         "</div>"
         "<div id='status-line' class='sub'></div>"
@@ -179,6 +180,27 @@ function makeCard(it){
   });
   return card;
 }
+function setUndoCount(n){
+  const btn=document.getElementById('btn-undo');
+  const count=Math.max(0,Number(n||0));
+  btn.disabled=count===0;
+  btn.textContent=count>0?`↩ Undo (${count})`:'↩ Undo';
+}
+async function undoLast(){
+  const btn=document.getElementById('btn-undo');
+  if(btn.disabled)return;
+  btn.disabled=true;
+  const res=await fetch('/phone-media/smart-review/undo',{
+    method:'POST',headers:{'X-Phone-Token':CSRF}
+  });
+  if(!res.ok){alert('Could not undo last action. Reload and try again.');btn.disabled=false;return;}
+  const data=await res.json();
+  setUndoCount(data.remaining);
+  document.getElementById('status-line').textContent=data.undone>0
+    ?`Undid last "${data.decision}" action (${data.undone} item(s) restored${data.skipped?`, ${data.skipped} skipped`:''}). Ranker retrained live.`
+    :'Nothing left to undo.';
+  await loadData();
+}
 async function sendBatch(items,decision){
   const res=await fetch('/phone-media/smart-review/batch-review',{
     method:'POST',
@@ -187,6 +209,7 @@ async function sendBatch(items,decision){
   });
   if(!res.ok){alert('Could not save review decision. Reload and try again.');return false;}
   const data=await res.json();
+  if(typeof data.undo_count==='number')setUndoCount(data.undo_count);
   document.getElementById('status-line').textContent=
     `Saved ${data.saved} decision(s) as "${decision}"${data.skipped?`, skipped ${data.skipped}`:''}. Ranker retrained live.`;
   return true;
@@ -199,6 +222,7 @@ function render(data){
   document.getElementById('s-pend').textContent=s.pending_total;
   document.getElementById('s-emb').textContent=`${s.embedded_items}/${s.total_items}`;
   document.getElementById('s-acc').textContent=s.cv_accuracy!==null?`${s.cv_accuracy}%`:'Need 2+ each';
+  if(typeof s.undo_count==='number')setUndoCount(s.undo_count);
   const emsg=document.getElementById('embed-msg');
   if(!s.model_installed){
     emsg.textContent='SigLIP 2 model missing in Metadata/Models.';
@@ -271,6 +295,15 @@ document.querySelectorAll('button.tab').forEach(btn=>{
 });
 document.getElementById('folder-filter').addEventListener('change',e=>{
   currentFolder=e.target.value;selected.clear();updateBatchBar();loadData();
+});
+document.getElementById('btn-undo').addEventListener('click',undoLast);
+document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&e.key.toLowerCase()==='z'){
+    const tag=(e.target&&e.target.tagName)||'';
+    if(tag!=='INPUT'&&tag!=='TEXTAREA'&&tag!=='SELECT'){
+      e.preventDefault();undoLast();
+    }
+  }
 });
 document.getElementById('btn-refresh').addEventListener('click',loadData);
 document.getElementById('btn-select-all').addEventListener('click',()=>{
