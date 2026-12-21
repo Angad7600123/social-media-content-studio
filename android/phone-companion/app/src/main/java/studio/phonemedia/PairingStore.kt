@@ -62,9 +62,9 @@ object PairingStore {
 }
 
 object PairedClient {
-    private fun workRequest(context: Context, path: String, body: ByteArray): JSONObject {
+    private fun workRequest(context: Context, path: String, body: ByteArray, connectTimeoutMs: Int = 15000, readTimeoutMs: Int = 60000): JSONObject {
         val pairing = PairingStore.load(context) ?: error("Phone is not paired")
-        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, path)
+        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, path, connectTimeoutMs, readTimeoutMs)
         try {
             connection.setFixedLengthStreamingMode(body.size)
             connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
@@ -72,9 +72,13 @@ object PairedClient {
             connection.setRequestProperty("X-Phone-Media-Protocol", "3")
             connection.setRequestProperty("Content-Type", "application/json")
             connection.outputStream.use { it.write(body) }
-            if (connection.responseCode != 200) error("Remote work request failed")
+            if (connection.responseCode != 200) error("Remote work request failed (${connection.responseCode})")
             return JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
         } finally { connection.disconnect() }
+    }
+
+    fun fetchStatus(context: Context): JSONObject {
+        return workRequest(context, "/status", "{}".toByteArray(), connectTimeoutMs = 5000, readTimeoutMs = 8000)
     }
 
     fun pendingWork(context: Context): JSONObject? {

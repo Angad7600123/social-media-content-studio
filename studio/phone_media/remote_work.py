@@ -73,7 +73,7 @@ class RemoteWork:
             work_id = str(uuid.uuid4())
             if scope == 'all':
                 db.execute('INSERT INTO all_folder_requests(id,device,expires,folders) VALUES(?,?,?,?)',
-                           (work_id, device, now + 3600, json.dumps(folders)))
+                           (work_id, device, now + 86400, json.dumps(folders)))
             else:
                 db.execute('INSERT INTO requests(id,device,expires) VALUES(?,?,?)', (work_id, device, now + 3600))
             return work_id

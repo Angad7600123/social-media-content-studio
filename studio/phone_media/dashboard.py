@@ -546,7 +546,7 @@ def make_router(content_root):
                 document.querySelectorAll('button[data-request-all]').forEach(b => b.addEventListener('click', async () => {
                     const folders=Array.from(b.closest('li').querySelectorAll('input[data-scan-folder]:checked'), x=>x.dataset.scanFolder);
                     if (!folders.length) { alert('Choose at least one folder category.'); return; }
-                    if (!confirm(`Request previews and metadata from these categories: ${folders.join(', ')}? Other may include private albums. Previews are stored temporarily on the laptop; originals are not copied or deleted. The updated phone app must be charging on unmetered Wi-Fi. The request expires after one hour and this feature is not yet verified on the phone.`)) return;
+                    if (!confirm(`Request previews and metadata from these categories: ${folders.join(', ')}? Other may include private albums. Previews are stored temporarily on the laptop; originals are not copied or deleted. Tap Start / Sync on the phone (works on battery, Wi-Fi or mobile data when enabled). The request stays active for 24 hours.`)) return;
                     const response=await fetch('/phone-media/request-all-folders', {method:'POST',
                         headers:{'Content-Type':'application/json','X-Phone-Token':token},
                         body:JSON.stringify({device:b.dataset.requestAll,folders})});
@@ -566,7 +566,7 @@ def make_router(content_root):
                     row.querySelector('.message').textContent=response.ok ? ' Preview requested' : ' Could not request preview';
                 }));
                 document.querySelectorAll('button[data-request-original]').forEach(b => b.addEventListener('click', async () => {
-                    if (!confirm('Copy this specific original to the laptop over the paired private connection? It may include location and other metadata. The phone copy stays unchanged. The updated phone app needs original-media access, charging and unmetered Wi-Fi. The request expires after one hour. This feature has not yet been tested on the phone.')) return;
+                    if (!confirm('Copy this specific original to the laptop over the paired private connection? It may include location and other metadata. The phone copy stays unchanged. Tap Start / Sync on the phone (needs original-media access; works on battery and mobile data when enabled).')) return;
                     const row=b.closest('li'), d=row.dataset;
                     const response=await fetch('/phone-media/request-original', {method:'POST',
                         headers:{'Content-Type':'application/json','X-Phone-Token':token},

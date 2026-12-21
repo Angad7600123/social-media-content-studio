@@ -183,6 +183,56 @@ def serve(address, port, content_root, stop_file=None):
                         save_settings(content_root, False)
                 self.answer(200, {'unpaired': True})
                 return
+            if self.path == '/status':
+                try:
+                    with transfer_lock:
+                        def read_status():
+                            pending = work.pending(
+                                device,
+                                supports_all=self.headers.get('X-Phone-Media-Protocol') in ('2', '3'),
+                                supports_original=self.headers.get('X-Phone-Media-Protocol') == '3',
+                            )
+                            counts = work.counts(device)
+                            review_info = {'state': 'idle', 'analysed': 0, 'indexed': 0, 'pending': 0, 'message': 'No review queued', 'updated': None}
+                            review_db = root / 'Metadata' / 'usb-review.sqlite'
+                            if review_db.is_file():
+                                try:
+                                    with sqlite3.connect(f'file:{review_db}?mode=ro', uri=True, timeout=5) as rdb:
+                                        row = rdb.execute('SELECT state,indexed,message,updated FROM run_status WHERE id=1').fetchone()
+                                        states = dict(rdb.execute('SELECT state,COUNT(*) FROM items GROUP BY state').fetchall())
+                                        if row:
+                                            review_info = {
+                                                'state': row[0],
+                                                'indexed': row[1],
+                                                'analysed': states.get('analysed', 0),
+                                                'pending': states.get('pending', 0),
+                                                'message': row[2] or '',
+                                                'updated': row[3],
+                                            }
+                                except sqlite3.Error:
+                                    pass
+                            cat_count = 0
+                            try:
+                                with sqlite3.connect(f'file:{catalogue.path}?mode=ro', uri=True, timeout=5) as cdb:
+                                    cat_count = cdb.execute('SELECT COUNT(*) FROM assets WHERE device=?', (device,)).fetchone()[0]
+                            except sqlite3.Error:
+                                pass
+                            return {
+                                'paired': True,
+                                'server_time': int(time.time()),
+                                'review': review_info,
+                                'work': {
+                                    'pending_count': counts['pending'],
+                                    'next_action': pending['action'] if pending else None,
+                                    'next_folders': pending.get('folders') if pending else None,
+                                },
+                                'catalogue_assets': cat_count,
+                            }
+                        payload = store.import_if_authorized(device, token, read_status)
+                    self.answer(200, payload)
+                except Exception:
+                    self.send_error(403)
+                return
             if self.path == '/work':
                 try:
                     with transfer_lock:

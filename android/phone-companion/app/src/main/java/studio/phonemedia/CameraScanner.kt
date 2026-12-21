@@ -28,6 +28,48 @@ object CameraScanner {
     data class Scope(val ids: Map<String, Long>, val complete: Boolean)
     private val checkpointLock = Any()
     val allowedFolders = setOf("Camera", "Screenshots", "Downloads", "Messaging", "Other")
+
+    fun allowMobileData(context: Context): Boolean =
+        context.getSharedPreferences("phone_media", Context.MODE_PRIVATE).getBoolean("allow_mobile_data", true)
+
+    fun setAllowMobileData(context: Context, allow: Boolean) {
+        context.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
+            .putBoolean("allow_mobile_data", allow).apply()
+    }
+
+    fun networkLabel(context: Context): String {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = cm.activeNetwork ?: return "Offline"
+        val caps = cm.getNetworkCapabilities(net) ?: return "Offline"
+        val vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        val suffix = if (vpn) " + Tailscale" else ""
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi$suffix"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile data$suffix"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet$suffix"
+            vpn -> "VPN / Tailscale"
+            else -> "Connected"
+        }
+    }
+
+    fun isNetworkAllowed(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        if (allowMobileData(context)) {
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    fun workConstraints(context: Context): Constraints {
+        val type = if (allowMobileData(context)) NetworkType.CONNECTED else NetworkType.UNMETERED
+        return Constraints.Builder()
+            .setRequiresCharging(false)
+            .setRequiredNetworkType(type)
+            .build()
+    }
     fun folderForPath(path: String): String {
         val relative = path.trim('/').lowercase()
         return when {
@@ -155,9 +197,7 @@ object CameraScanner {
 class CameraCountWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         if (!CameraScanner.hasAccess(applicationContext)) return Result.failure()
-        val connectivity = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
-        if (capabilities == null || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+        if (!CameraScanner.isNetworkAllowed(applicationContext))
             return Result.retry()
         return try {
             val count = CameraScanner.find(applicationContext).first.size
@@ -186,10 +226,8 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
     override fun doWork(): Result {
         val syncState = applicationContext.getSharedPreferences("phone_media", Context.MODE_PRIVATE)
         fun note(message: String) { syncState.edit().putString("camera_sync_status", message).apply() }
-        val connectivity = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
-        if (capabilities == null || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-            note("Background sync is waiting for Wi-Fi.")
+        if (!CameraScanner.isNetworkAllowed(applicationContext)) {
+            note(if (CameraScanner.allowMobileData(applicationContext)) "Waiting for internet connection." else "Waiting for Wi-Fi (mobile data is off).")
             return Result.retry()
         }
         val cache = applicationContext.cacheDir
@@ -295,7 +333,7 @@ class CameraSyncWorker(context: Context, params: WorkerParameters) : Worker(cont
             note(if (allFolders) "Gallery preview request completed." else "Camera background previews synced.")
             Result.success()
         } catch (e: Exception) {
-            note("Background sync could not finish. Check the laptop receiver and Wi-Fi; Android will retry.")
+            note("Sync could not finish. Check the laptop receiver and Tailscale; will retry.")
             Result.retry()
         } finally { temp.delete() }
     }
@@ -322,8 +360,7 @@ class RemotePollWorker(context: Context, params: WorkerParameters) : Worker(cont
             require(folders.toSet().size == folders.size && folders.all { it in CameraScanner.allowedFolders })
             input.putStringArray("remote_folders", folders.toTypedArray())
         }
-        val constraints = Constraints.Builder().setRequiresCharging(true)
-            .setRequiredNetworkType(NetworkType.UNMETERED).build()
+        val constraints = CameraScanner.workConstraints(applicationContext)
         val request = OneTimeWorkRequest.Builder(CameraSyncWorker::class.java)
             .setInputData(input.build())
             .addTag("phone-media-remote-scan")
