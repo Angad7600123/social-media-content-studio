@@ -1889,6 +1889,10 @@ def make_router(content_root):
         items: list[Analyse] = Field(min_length=1, max_length=200)
         decision: str = Field(max_length=20)
 
+    class QueueTrash(BaseModel):
+        all_unwanted: bool = False
+        items: list[Analyse] = Field(default_factory=list, max_length=300)
+
     embed_lock = threading.Lock()
 
     @router.get('/phone-media/smart-review', response_class=HTMLResponse)
@@ -1898,12 +1902,32 @@ def make_router(content_root):
 
     @router.get('/phone-media/smart-review/data')
     def smart_review_data(view: str = 'unwanted', folder: str = '', limit: int = 120):
-        if view not in ('unwanted', 'keep', 'uncertain', 'stacks'):
+        if view not in ('unwanted', 'keep', 'uncertain', 'stacks', 'marked_unwanted'):
             raise HTTPException(400, 'Invalid view')
         if folder and folder not in ('Camera', 'Screenshots', 'Downloads', 'Messaging', 'Other', 'Selected'):
             raise HTTPException(400, 'Invalid folder')
         from .smart_ranker import SmartRanker
+        from .remote_work import RemoteWork
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        rw = RemoteWork(root)
+        queued_keys = rw.queued_trash_keys()
+        unw_sum = catalogue.unwanted_summary()
+        if view == 'marked_unwanted':
+            ranker = SmartRanker(root, catalogue)
+            # Get stats cheaply from score_and_group with limit=1
+            stats = ranker.score_and_group(view='unwanted', folder=folder or None, limit=1)['stats']
+            rows = catalogue.marked_unwanted_items(folder=folder or None, limit=max(1, min(int(limit), 500)))
+            items = []
+            for r in rows:
+                r['reason'] = 'Marked unwanted — double-check before sending to Phone Trash'
+                r['p_unwanted'] = 1.0
+                r['p_keep'] = 0.0
+                r['queued_for_trash'] = (r['device'], r['media_id'], r['revision']) in queued_keys
+                items.append(r)
+            stats['undo_count'] = catalogue.undo_count()
+            stats['trash_queued_count'] = rw.trash_count()
+            stats['unwanted_bytes'] = unw_sum['bytes']
+            return {'stats': stats, 'items': items, 'stacks': []}
         ranker = SmartRanker(root, catalogue)
         result = ranker.score_and_group(
             view=view,
@@ -1911,6 +1935,8 @@ def make_router(content_root):
             limit=max(1, min(int(limit), 300)),
         )
         result['stats']['undo_count'] = catalogue.undo_count()
+        result['stats']['trash_queued_count'] = rw.trash_count()
+        result['stats']['unwanted_bytes'] = unw_sum['bytes']
         return result
 
     @router.post('/phone-media/smart-review/embed')
@@ -1958,6 +1984,45 @@ def make_router(content_root):
             raise HTTPException(403, 'Invalid request')
         catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
         return catalogue.undo_last_review()
+
+    @router.post('/phone-media/smart-review/queue-trash')
+    def smart_review_queue_trash(body: QueueTrash, request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from .paired_receiver import PairedStore
+        from .remote_work import RemoteWork
+        paired_ids = {d['device'] for d in PairedStore(root).devices()}
+        if not paired_ids:
+            raise HTTPException(409, 'No paired phone available')
+        catalogue = Catalogue(root / 'Metadata' / 'catalogue.sqlite')
+        rw = RemoteWork(root)
+        allowed = {}
+        for row in catalogue.marked_unwanted_items(limit=500):
+            if row['volume'] == 'selection' and row['device'] in paired_ids:
+                allowed[(row['device'], row['media_id'], row['revision'])] = row
+        if body.all_unwanted:
+            chosen = list(allowed.values())
+        else:
+            chosen = []
+            for item in body.items:
+                hit = allowed.get((item.device, item.media_id, item.revision))
+                if hit:
+                    chosen.append(hit)
+        if not chosen:
+            return {'queued': 0, 'skipped': 0, 'total_queued': rw.trash_count()}
+        res = rw.queue_trash(chosen)
+        res['total_queued'] = rw.trash_count()
+        return res
+
+    @router.post('/phone-media/smart-review/clear-trash')
+    def smart_review_clear_trash(request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from .remote_work import RemoteWork
+        cleared = RemoteWork(root).clear_trash_queue()
+        return {'cleared': cleared, 'total_queued': 0}
 
     @router.get('/phone-media/frame')
     def frame(device: str, volume: str, media_id: str, sample_time: float):

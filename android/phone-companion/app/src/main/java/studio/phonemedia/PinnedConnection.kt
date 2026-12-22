@@ -12,7 +12,7 @@ import javax.net.ssl.X509TrustManager
 object PinnedConnection {
     fun openPinned(host: String, pin: String, path: String, connectTimeoutMs: Int = 15000, readTimeoutMs: Int = 60000): HttpsURLConnection {
         require(pin.matches(Regex("[a-f0-9]{64}")))
-        require(path in setOf("/pair", "/unpair", "/preview-bundle", "/original", "/requested-original", "/scope", "/hashes", "/work", "/work/complete", "/status"))
+        require(path in setOf("/pair", "/unpair", "/preview-bundle", "/original", "/requested-original", "/scope", "/hashes", "/work", "/work/complete", "/status", "/trash-queue", "/trash-confirm"))
         val parts = host.split(":")
         require(parts.size == 2 && parts[1].toInt() in 1..65535)
         val address = InetAddress.getByName(parts[0])

@@ -97,6 +97,7 @@ def render_smart_review_page(csrf_token):
         "<button type='button' class='tab' data-view='keep'>Likely Keep</button>"
         "<button type='button' class='tab' data-view='uncertain'>Uncertain (teach fastest)</button>"
         "<button type='button' class='tab' data-view='stacks'>Similar Stacks</button>"
+        "<button type='button' class='tab' data-view='marked_unwanted' id='tab-marked-unw'>Marked Unwanted</button>"
         "<select id='folder-filter'>"
         "<option value=''>All folders</option>"
         "<option value='Camera'>Camera</option>"
@@ -115,6 +116,7 @@ def render_smart_review_page(csrf_token):
         "<div class='sticky' id='batch-bar' hidden>"
         "<strong id='sel-count'>0 selected</strong>"
         "<button type='button' class='danger' id='batch-unwanted'>Mark selected Unwanted</button>"
+        "<button type='button' class='danger' id='batch-trash' hidden>Send selected to Phone Trash</button>"
         "<button type='button' class='keep' id='batch-keep'>Mark selected Keep</button>"
         "<button type='button' id='batch-protect'>Protect selected</button>"
         "<button type='button' id='batch-clear'>Clear</button>"
@@ -146,6 +148,7 @@ function makeCard(it){
   const pctKeep=Math.round((it.p_keep??0.5)*100);
   let badgeText=`${pctUnw}% Unw`, badgeCls='mid';
   if(currentView==='keep'){badgeText=`${pctKeep}% Keep`;badgeCls=pctKeep>=65?'good':'mid';}
+  else if(currentView==='marked_unwanted'){badgeText=it.queued_for_trash?'Queued for Trash':'Unwanted';badgeCls=it.queued_for_trash?'mid':'bad';}
   else if(currentView==='uncertain'){badgeText=`${pctKeep}% / ${pctUnw}%`;badgeCls='mid';}
   else{badgeCls=pctUnw>=65?'bad':'mid';}
   const src=frameUrl(it);
@@ -226,6 +229,11 @@ function render(data){
   document.getElementById('s-emb').textContent=`${s.embedded_items}/${s.total_items}`;
   document.getElementById('s-acc').textContent=s.cv_accuracy!==null?`${s.cv_accuracy}%`:'Need 2+ each';
   if(typeof s.undo_count==='number')setUndoCount(s.undo_count);
+  const tabUnw=document.getElementById('tab-marked-unw');
+  if(tabUnw)tabUnw.textContent=`Marked Unwanted (${s.unwanted_total||0})`;
+  const bTrash=document.getElementById('batch-trash');
+  const bUnwSel=document.getElementById('batch-unwanted');
+  if(bTrash&&bUnwSel){bTrash.hidden=currentView!=='marked_unwanted';bUnwSel.hidden=currentView==='marked_unwanted';}
   const emsg=document.getElementById('embed-msg');
   if(!s.model_installed){
     emsg.textContent='SigLIP 2 model missing in Metadata/Models.';
@@ -239,6 +247,58 @@ function render(data){
   }
   const host=document.getElementById('content');
   host.innerHTML='';
+  if(currentView==='marked_unwanted'){
+    const mb=((s.unwanted_bytes||0)/1048576).toFixed(1);
+    const bar=document.createElement('div');
+    bar.className='bar';
+    bar.style.justifyContent='space-between';
+    const info=document.createElement('div');
+    info.innerHTML=`<strong>${s.unwanted_total||0} marked unwanted (${mb} MB)</strong>`+
+      ` · <span class='pill'>${s.trash_queued_count||0} queued for Phone Trash</span>`+
+      `<div class='sub' style='margin:3px 0 0'>Nothing is deleted automatically. After queueing, open the Phone Media app on your S23 and tap <strong>Move Unwanted to Trash</strong> to confirm in Android's Recycle Bin (30-day recovery).</div>`;
+    const acts=document.createElement('div');
+    acts.style.display='flex';acts.style.gap='8px';acts.style.flexWrap='wrap';
+    const btnAll=document.createElement('button');
+    btnAll.className='danger';
+    btnAll.textContent=`Send ALL ${s.unwanted_total||0} to Phone Trash`;
+    btnAll.disabled=(s.unwanted_total||0)===0;
+    btnAll.addEventListener('click',async()=>{
+      if(!confirm(`Queue all ${s.unwanted_total||0} unwanted item(s) (${mb} MB) for Android Trash confirmation on your S23? (Recoverable for 30 days in Recycle Bin.)`))return;
+      const res=await fetch('/phone-media/smart-review/queue-trash',{
+        method:'POST',headers:{'Content-Type':'application/json','X-Phone-Token':CSRF},
+        body:JSON.stringify({all_unwanted:true,items:[]})
+      });
+      if(!res.ok){alert('Could not queue items for Trash.');return;}
+      const r=await res.json();
+      document.getElementById('status-line').textContent=
+        `Queued ${r.queued} item(s) for Phone Trash (${r.total_queued} waiting on S23). Open Phone Media on your phone and tap "Move Unwanted to Trash".`;
+      await loadData();
+    });
+    acts.appendChild(btnAll);
+    if((s.trash_queued_count||0)>0){
+      const btnClr=document.createElement('button');
+      btnClr.textContent='Clear Trash queue';
+      btnClr.addEventListener('click',async()=>{
+        await fetch('/phone-media/smart-review/clear-trash',{method:'POST',headers:{'X-Phone-Token':CSRF}});
+        document.getElementById('status-line').textContent='Cleared Trash queue (items remain marked unwanted).';
+        await loadData();
+      });
+      acts.appendChild(btnClr);
+    }
+    bar.appendChild(info);bar.appendChild(acts);
+    host.appendChild(bar);
+    if(!data.items.length){
+      const emp=document.createElement('div');
+      emp.className='empty';emp.textContent='No items marked unwanted right now.';
+      host.appendChild(emp);
+      return;
+    }
+    const grid=document.createElement('div');
+    grid.className='grid';
+    data.items.forEach(it=>grid.appendChild(makeCard(it)));
+    host.appendChild(grid);
+    return;
+  }
   if(currentView==='stacks'){
     if(!data.stacks.length){
       host.innerHTML="<div class='empty'>No similar pending stacks found at this threshold.</div>";
@@ -331,6 +391,19 @@ async function runBatch(decision){
   if(ok){selected.clear();updateBatchBar();await loadData();}
 }
 document.getElementById('batch-unwanted').addEventListener('click',()=>runBatch('unwanted'));
+document.getElementById('batch-trash').addEventListener('click',async()=>{
+  if(!selected.size)return;
+  if(!confirm(`Queue ${selected.size} selected unwanted item(s) for Android Trash confirmation on your S23? (Recoverable for 30 days in Recycle Bin.)`))return;
+  const res=await fetch('/phone-media/smart-review/queue-trash',{
+    method:'POST',headers:{'Content-Type':'application/json','X-Phone-Token':CSRF},
+    body:JSON.stringify({all_unwanted:false,items:Array.from(selected.values())})
+  });
+  if(!res.ok){alert('Could not queue items for Trash.');return;}
+  const r=await res.json();
+  document.getElementById('status-line').textContent=
+    `Queued ${r.queued} selected item(s) for Phone Trash (${r.total_queued} waiting on S23).`;
+  selected.clear();updateBatchBar();await loadData();
+});
 document.getElementById('batch-keep').addEventListener('click',()=>runBatch('keep'));
 document.getElementById('batch-protect').addEventListener('click',()=>runBatch('protect'));
 document.getElementById('btn-embed').addEventListener('click',async()=>{

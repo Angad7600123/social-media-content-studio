@@ -399,6 +399,47 @@ class Catalogue:
                 db.execute('''UPDATE notes SET review=? WHERE device=? AND volume=? AND media_id=? AND revision=?''',
                            (decision, device, volume, str(media_id), str(revision)))
 
+    def mark_trashed(self, device, media_id, revision):
+        """Mark an explicitly confirmed unwanted item unavailable after Android Trash."""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            cur = db.execute('''UPDATE assets SET available=0
+                WHERE device=? AND volume='selection' AND media_id=? AND revision=? AND protected=0
+                  AND EXISTS (SELECT 1 FROM notes n WHERE n.device=assets.device AND n.volume=assets.volume
+                              AND n.media_id=assets.media_id AND n.revision=assets.revision AND n.review='unwanted')''',
+                (device, str(media_id), str(revision)))
+            return bool(cur.rowcount)
+
+    def marked_unwanted_items(self, folder=None, limit=300):
+        """List available, unprotected items explicitly marked unwanted."""
+        params = []
+        where = "a.available=1 AND a.protected=0 AND COALESCE(n.review,'pending')='unwanted'"
+        if folder:
+            where += ' AND a.folder=?'
+            params.append(folder)
+        params.append(max(1, min(int(limit), 500)))
+        with self.connect() as db:
+            rows = db.execute(f'''SELECT a.device, a.volume, a.media_id, a.revision, a.folder, a.name,
+                    a.captured, a.size, COALESCE(d.mime,'') AS mime,
+                    (SELECT MIN(f.sample_time) FROM frames f WHERE f.device=a.device
+                     AND f.volume=a.volume AND f.media_id=a.media_id AND f.revision=a.revision) AS preview_time
+                FROM assets a
+                LEFT JOIN notes n ON n.device=a.device AND n.volume=a.volume
+                    AND n.media_id=a.media_id AND n.revision=a.revision
+                LEFT JOIN asset_details d ON d.device=a.device AND d.volume=a.volume
+                    AND d.media_id=a.media_id AND d.revision=a.revision
+                WHERE {where}
+                ORDER BY a.folder, a.size DESC, a.name LIMIT ?''', params).fetchall()
+            return [dict(r) for r in rows]
+
+    def unwanted_summary(self):
+        with self.connect() as db:
+            row = db.execute('''SELECT COUNT(*), COALESCE(SUM(a.size), 0)
+                FROM assets a JOIN notes n ON n.device=a.device AND n.volume=a.volume
+                    AND n.media_id=a.media_id AND n.revision=a.revision
+                WHERE a.available=1 AND a.protected=0 AND n.review='unwanted' ''').fetchone()
+            return {'count': int(row[0]), 'bytes': int(row[1])}
+
     def undo_count(self):
         with self.connect() as db:
             return int(db.execute('SELECT COUNT(DISTINCT batch_id) FROM review_history').fetchone()[0])

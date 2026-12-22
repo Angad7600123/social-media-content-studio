@@ -227,11 +227,49 @@ def serve(address, port, content_root, stop_file=None):
                                     'next_folders': pending.get('folders') if pending else None,
                                 },
                                 'catalogue_assets': cat_count,
+                                'trash_pending_count': work.trash_count(device),
                             }
                         payload = store.import_if_authorized(device, token, read_status)
                     self.answer(200, payload)
                 except Exception:
                     self.send_error(403)
+                return
+            if self.path == '/trash-queue':
+                try:
+                    with transfer_lock:
+                        payload = store.import_if_authorized(
+                            device, token,
+                            lambda: {'items': work.pending_trash(device, limit=50),
+                                     'total_queued': work.trash_count(device)},
+                        )
+                    self.answer(200, payload)
+                except Exception:
+                    self.send_error(403)
+                return
+            if self.path == '/trash-confirm':
+                try:
+                    size = int(self.headers.get('Content-Length', '-1'))
+                    if size < 2 or size > 200_000:
+                        raise ValueError('Invalid trash confirm size')
+                    body = json.loads(self.rfile.read(size))
+                    trashed = body.get('trashed') if isinstance(body, dict) else None
+                    missing = body.get('missing') if isinstance(body, dict) else None
+                    if not isinstance(trashed, list) or (missing is not None and not isinstance(missing, list)):
+                        raise ValueError('Invalid trash confirm body')
+                    with transfer_lock:
+                        def apply_confirm():
+                            res = work.confirm_trash(device, trashed, missing or [])
+                            marked = 0
+                            for mid, rev in res['confirmed']:
+                                if catalogue.mark_trashed(device, mid, rev):
+                                    marked += 1
+                            return {'confirmed': marked, 'missing': res['missing'],
+                                    'remaining_queued': work.trash_count(device)}
+                        payload = store.import_if_authorized(device, token, apply_confirm)
+                    self.answer(200, payload)
+                except Exception as exc:
+                    print(f'trash-confirm rejected ({type(exc).__name__})', flush=True)
+                    self.send_error(400, 'Trash confirmation rejected')
                 return
             if self.path == '/work':
                 try:

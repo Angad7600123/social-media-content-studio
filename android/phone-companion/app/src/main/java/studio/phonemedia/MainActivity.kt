@@ -65,6 +65,12 @@ class MainActivity : Activity() {
     private lateinit var manualStatus: TextView
     private lateinit var autoPollSwitch: Switch
     private lateinit var mobileDataSwitch: Switch
+    private lateinit var trashCard: LinearLayout
+    private lateinit var trashTitleText: TextView
+    private lateinit var trashBtn: Button
+    private val REQ_TRASH = 42
+    private var pendingTrashMatched: List<Pair<String, String>> = emptyList()
+    private var pendingTrashMissing: List<Pair<String, String>> = emptyList()
 
     private val syncListener: (SyncState.Snapshot) -> Unit = { snap ->
         renderSnapshot(snap)
@@ -374,6 +380,37 @@ class MainActivity : Activity() {
             setOnClickListener { refreshStatusAsync(manual = true) }
         }
         addCard(refreshBtn, 14)
+
+        // 2b. Trash Queue Card (shown whenever laptop queues unwanted items for Android Trash)
+        trashCard = card().apply {
+            background = roundRect(Color.rgb(255, 245, 245), 16, Color.rgb(245, 194, 199), 1)
+            visibility = View.GONE
+        }
+        trashTitleText = TextView(this).apply {
+            text = "Unwanted items ready for Trash"
+            textSize = 14f
+            setTextColor(dangerText)
+            setTypeface(null, Typeface.BOLD)
+        }
+        trashCard.addView(trashTitleText)
+        trashCard.addView(TextView(this).apply {
+            text = "Opens Android's Recycle Bin prompt (recoverable 30 days). Nothing deletes permanently."
+            textSize = 12f
+            setTextColor(muted)
+            setPadding(0, dp(3), 0, dp(10))
+        })
+        trashBtn = Button(this).apply {
+            text = "Review & Move to Trash"
+            isAllCaps = false
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundRect(dangerText, 12)
+            minHeight = dp(46)
+            setOnClickListener { startTrashReview() }
+        }
+        trashCard.addView(trashBtn, LinearLayout.LayoutParams(-1, -2))
+        addCard(trashCard, 14)
 
         // 3. Simple Settings Card
         val settingsCard = card()
@@ -831,6 +868,85 @@ class MainActivity : Activity() {
         startBtn.text = if (snap.running) "●  Syncing…" else "▶  Start / Sync"
         startBtn.alpha = if (snap.running) 0.75f else 1f
         stopBtn.alpha = if (snap.running || snap.queuedWorkCount > 0) 1f else 0.75f
+
+        if (::trashCard.isInitialized) {
+            if (snap.trashQueuedCount > 0) {
+                trashCard.visibility = View.VISIBLE
+                trashTitleText.text = "${snap.trashQueuedCount} unwanted item(s) ready for Trash"
+                trashBtn.text = if (snap.trashQueuedCount > 50)
+                    "Move next 50 to Trash (${snap.trashQueuedCount} queued)"
+                else
+                    "Move ${snap.trashQueuedCount} to Trash"
+            } else {
+                trashCard.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun startTrashReview() {
+        if (Build.VERSION.SDK_INT < 30) {
+            SyncState.update { it.copy(activity = "Android Trash request requires Android 11+") }
+            return
+        }
+        if (!CameraScanner.hasAccess(this)) {
+            SyncState.update { it.copy(activity = "Grant photo & video access first to move items to Trash") }
+            return
+        }
+        trashBtn.isEnabled = false
+        SyncState.update { it.copy(activity = "Loading unwanted list from laptop…", lastError = null) }
+        Thread {
+            try {
+                val res = PairedClient.fetchTrashQueue(this)
+                val arr = res.optJSONArray("items") ?: JSONArray()
+                val uris = mutableListOf<Uri>()
+                val matched = mutableListOf<Pair<String, String>>()
+                val missing = mutableListOf<Pair<String, String>>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val mid = obj.getString("media_id")
+                    val rev = obj.getString("revision")
+                    val sz = obj.getLong("size")
+                    val uri = try { CameraScanner.findRequestedPreview(this, mid, rev, sz) } catch (_: Exception) { null }
+                    if (uri != null) {
+                        uris.add(uri)
+                        matched.add(mid to rev)
+                    } else {
+                        missing.add(mid to rev)
+                    }
+                }
+                if (uris.isEmpty()) {
+                    if (missing.isNotEmpty()) {
+                        val mArr = JSONArray()
+                        missing.forEach { (mid, rev) -> mArr.put(JSONObject().put("media_id", mid).put("revision", rev)) }
+                        val confirmRes = PairedClient.confirmTrash(this, JSONArray(), mArr)
+                        val rem = confirmRes.optInt("remaining_queued", 0)
+                        SyncState.update(this) {
+                            it.copy(trashQueuedCount = rem, activity = "${missing.size} queued item(s) already missing on phone")
+                        }
+                    } else {
+                        SyncState.update(this) { it.copy(trashQueuedCount = 0, activity = "No unwanted items waiting for Trash") }
+                    }
+                    runOnUiThread { trashBtn.isEnabled = true }
+                    return@Thread
+                }
+                pendingTrashMatched = matched
+                pendingTrashMissing = missing
+                val pi = MediaStore.createTrashRequest(contentResolver, uris, true)
+                runOnUiThread {
+                    trashBtn.isEnabled = true
+                    try {
+                        startIntentSenderForResult(pi.intentSender, REQ_TRASH, null, 0, 0, 0)
+                    } catch (e: Exception) {
+                        SyncState.update(this) { it.copy(activity = "Could not open Trash prompt", lastError = e.message?.take(120)) }
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { trashBtn.isEnabled = true }
+                SyncState.update(this) {
+                    it.copy(activity = "Could not load Trash queue", lastError = e.message?.take(120) ?: e.javaClass.simpleName)
+                }
+            }
+        }.start()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -841,6 +957,38 @@ class MainActivity : Activity() {
     @Deprecated("Legacy picker works across supported Android versions")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_TRASH) {
+            val matched = pendingTrashMatched
+            val missing = pendingTrashMissing
+            pendingTrashMatched = emptyList()
+            pendingTrashMissing = emptyList()
+            if (resultCode != RESULT_OK) {
+                SyncState.update(this) { it.copy(activity = "Trash cancelled — nothing was removed") }
+                return
+            }
+            SyncState.update(this) { it.copy(activity = "Confirming ${matched.size} item(s) moved to Trash…") }
+            Thread {
+                try {
+                    val tArr = JSONArray()
+                    matched.forEach { (mid, rev) -> tArr.put(JSONObject().put("media_id", mid).put("revision", rev)) }
+                    val mArr = JSONArray()
+                    missing.forEach { (mid, rev) -> mArr.put(JSONObject().put("media_id", mid).put("revision", rev)) }
+                    val res = PairedClient.confirmTrash(this, tArr, mArr)
+                    val rem = res.optInt("remaining_queued", 0)
+                    val msg = if (rem > 0)
+                        "Moved ${matched.size} to Trash! Tap again for next batch ($rem left)"
+                    else
+                        "Moved ${matched.size} item(s) to Phone Trash (30-day recovery)"
+                    SyncState.update(this) { it.copy(trashQueuedCount = rem, activity = msg, lastError = null) }
+                    refreshStatusAsync()
+                } catch (e: Exception) {
+                    SyncState.update(this) {
+                        it.copy(activity = "Moved to Trash, laptop confirm failed", lastError = e.message?.take(120))
+                    }
+                }
+            }.start()
+            return
+        }
         if (resultCode != RESULT_OK || data == null) return
         if (requestCode == 1) {
             selected.clear()

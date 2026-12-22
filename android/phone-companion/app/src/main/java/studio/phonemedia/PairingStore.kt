@@ -81,6 +81,15 @@ object PairedClient {
         return workRequest(context, "/status", "{}".toByteArray(), connectTimeoutMs = 5000, readTimeoutMs = 8000)
     }
 
+    fun fetchTrashQueue(context: Context): JSONObject {
+        return workRequest(context, "/trash-queue", "{}".toByteArray(), connectTimeoutMs = 8000, readTimeoutMs = 15000)
+    }
+
+    fun confirmTrash(context: Context, trashed: org.json.JSONArray, missing: org.json.JSONArray): JSONObject {
+        val body = JSONObject().put("trashed", trashed).put("missing", missing).toString().toByteArray(Charsets.UTF_8)
+        return workRequest(context, "/trash-confirm", body, connectTimeoutMs = 8000, readTimeoutMs = 15000)
+    }
+
     fun pendingWork(context: Context): JSONObject? {
         val work = workRequest(context, "/work", "{}".toByteArray()).optJSONObject("work") ?: return null
         if (work.optString("action") !in setOf("scan_camera", "scan_all", "preview_item", "original_item")) error("Unsupported remote action")

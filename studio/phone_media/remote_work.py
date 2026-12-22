@@ -32,6 +32,12 @@ class RemoteWork:
                 id TEXT PRIMARY KEY, device TEXT NOT NULL, expires INTEGER NOT NULL,
                 completed INTEGER NOT NULL DEFAULT 0, volume TEXT NOT NULL, asset_id TEXT NOT NULL,
                 revision TEXT NOT NULL, size INTEGER NOT NULL)''')
+            db.execute('''CREATE TABLE IF NOT EXISTS trash_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL,
+                media_id TEXT NOT NULL, revision TEXT NOT NULL, size INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                UNIQUE(device, media_id, revision))''')
 
     @staticmethod
     def _expire(db, now):
@@ -190,3 +196,95 @@ class RemoteWork:
                       SELECT completed,expires FROM original_requests WHERE device=?)''',
                 (int(time.time()), int(time.time()), device, device, device)).fetchone()
             return {'pending': row[0], 'completed': row[1], 'expired': row[2]}
+
+    def queue_trash(self, items):
+        """Queue explicit user-approved unwanted items for Android Trash confirmation."""
+        now = int(time.time())
+        queued = 0
+        skipped = 0
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            for item in items:
+                device = str(item.get('device', ''))
+                media_id = str(item.get('media_id', ''))
+                revision = str(item.get('revision', ''))
+                size = int(item.get('size', 0))
+                if (not re.fullmatch(r'[a-f0-9-]{36}', device)
+                        or not re.fullmatch(r'[a-f0-9]{64}', media_id)
+                        or not revision or len(revision) > 200 or size <= 0):
+                    skipped += 1
+                    continue
+                existing = db.execute(
+                    'SELECT status FROM trash_requests WHERE device=? AND media_id=? AND revision=?',
+                    (device, media_id, revision),
+                ).fetchone()
+                if existing:
+                    if existing[0] == 'trashed':
+                        skipped += 1
+                        continue
+                    db.execute(
+                        "UPDATE trash_requests SET status='queued', size=?, updated_at=? WHERE device=? AND media_id=? AND revision=?",
+                        (size, now, device, media_id, revision),
+                    )
+                else:
+                    db.execute(
+                        "INSERT INTO trash_requests(device,media_id,revision,size,status,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?)",
+                        (device, media_id, revision, size, now, now),
+                    )
+                queued += 1
+        return {'queued': queued, 'skipped': skipped}
+
+    def pending_trash(self, device, limit=50):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            rows = db.execute(
+                "SELECT media_id, revision, size FROM trash_requests WHERE device=? AND status='queued' ORDER BY id LIMIT ?",
+                (device, max(1, min(int(limit), 50))),
+            ).fetchall()
+            return [{'media_id': r[0], 'revision': r[1], 'size': r[2]} for r in rows]
+
+    def trash_count(self, device=None):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            if device:
+                return int(db.execute(
+                    "SELECT COUNT(*) FROM trash_requests WHERE device=? AND status='queued'", (device,)
+                ).fetchone()[0])
+            return int(db.execute("SELECT COUNT(*) FROM trash_requests WHERE status='queued'").fetchone()[0])
+
+    def queued_trash_keys(self):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db:
+            return {
+                (r[0], r[1], r[2])
+                for r in db.execute("SELECT device, media_id, revision FROM trash_requests WHERE status='queued'").fetchall()
+            }
+
+    def confirm_trash(self, device, trashed, missing=None):
+        now = int(time.time())
+        confirmed = []
+        missing_done = 0
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            for item in (trashed or []):
+                mid = str(item.get('media_id', ''))
+                rev = str(item.get('revision', ''))
+                cur = db.execute(
+                    "UPDATE trash_requests SET status='trashed', updated_at=? WHERE device=? AND media_id=? AND revision=? AND status='queued'",
+                    (now, device, mid, rev),
+                )
+                if cur.rowcount:
+                    confirmed.append((mid, rev))
+            for item in (missing or []):
+                mid = str(item.get('media_id', ''))
+                rev = str(item.get('revision', ''))
+                cur = db.execute(
+                    "UPDATE trash_requests SET status='missing', updated_at=? WHERE device=? AND media_id=? AND revision=? AND status='queued'",
+                    (now, device, mid, rev),
+                )
+                if cur.rowcount:
+                    missing_done += 1
+        return {'confirmed': confirmed, 'missing': missing_done}
+
+    def clear_trash_queue(self, device=None):
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            if device:
+                return db.execute("DELETE FROM trash_requests WHERE device=? AND status='queued'", (device,)).rowcount
+            return db.execute("DELETE FROM trash_requests WHERE status='queued'").rowcount

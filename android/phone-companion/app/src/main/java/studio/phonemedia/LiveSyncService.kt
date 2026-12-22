@@ -35,6 +35,7 @@ object SyncState {
         val nextAction: String? = null,
         val catalogueAssets: Int = 0,
         val sentThisRun: Int = 0,
+        val trashQueuedCount: Int = 0,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -76,6 +77,7 @@ object SyncState {
             queuedWorkCount = work?.optInt("pending_count", 0) ?: 0,
             nextAction = work?.optString("next_action")?.takeIf { it.isNotEmpty() && it != "null" },
             catalogueAssets = json.optInt("catalogue_assets", base.catalogueAssets),
+            trashQueuedCount = json.optInt("trash_pending_count", base.trashQueuedCount),
         )
     }
 
