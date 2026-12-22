@@ -500,7 +500,6 @@ class LiveSyncService : Service() {
             val label = "Scanning phone for new photos & videos…"
             SyncState.update(ctx) { it.copy(activity = label) }
             updateNotification(label)
-            var autoBatch = 0
             var totalSkipped = 0
             while (!stopRequested) {
                 if (cacheDir.usableSpace < 250_000_000L) {
@@ -518,45 +517,67 @@ class LiveSyncService : Service() {
                     return
                 }
                 if (items.isEmpty() || checkpoint == null) break
-                autoBatch += 1
                 handledAny = true
-                val prepMsg = "New media found — preparing batch $autoBatch (${items.size} items)…"
-                SyncState.update(ctx) { it.copy(activity = prepMsg) }
-                updateNotification(prepMsg)
-                val temp = File.createTempFile("phone-preview-auto-", ".zip", cacheDir)
-                try {
-                    val writer = PreviewBundleWriter(ctx, CameraScanner.deviceId(ctx))
-                    temp.outputStream().use {
-                        writer.createBundle(it, items, CameraScanner.allowedFolders, allowPartial = true) { stopRequested }
-                    }
+                // Stream 1-by-1 so progress is instant, Stop keeps every sent item, and 1 bad file never blocks the rest.
+                for (i in items.indices) {
                     if (stopRequested) { finishStopped(ctx); return }
-                    totalSkipped += writer.skippedCount
-                    if (writer.sentCount > 0) {
-                        val sendMsg = "Auto-sending batch $autoBatch (${writer.sentCount} new, $totalSent sent)…"
-                        SyncState.update(ctx) { it.copy(activity = sendMsg) }
-                        updateNotification(sendMsg)
+                    val uri = items[i]
+                    val stamp = checkpoint.stamps[i]
+                    val prepMsg = "Syncing 1-by-1 (${totalSent} sent" + (if (totalSkipped > 0) ", $totalSkipped skipped" else "") + ")…"
+                    SyncState.update(ctx) { it.copy(activity = prepMsg) }
+                    if (totalSent % 5 == 0) updateNotification(prepMsg)
+                    val temp = File.createTempFile("phone-preview-1x1-", ".zip", cacheDir)
+                    var wroteBundle = false
+                    try {
+                        val writer = PreviewBundleWriter(ctx, CameraScanner.deviceId(ctx))
+                        temp.outputStream().use {
+                            writer.createBundle(it, listOf(uri), CameraScanner.allowedFolders, allowPartial = true) { stopRequested }
+                        }
+                        if (stopRequested) { finishStopped(ctx); return }
+                        if (writer.sentCount == 0) {
+                            totalSkipped += 1
+                            try {
+                                CameraScanner.commit(ctx, CameraScanner.Checkpoint(checkpoint.version, listOf(stamp)))
+                            } catch (_: Exception) {
+                            }
+                            continue
+                        }
+                        wroteBundle = true
                         PairedClient.send(ctx, temp, workId = null) { stopRequested }
                         if (stopRequested) { finishStopped(ctx); return }
-                        totalSent += writer.sentCount
+                        try {
+                            CameraScanner.commit(ctx, CameraScanner.Checkpoint(checkpoint.version, listOf(stamp)))
+                        } catch (_: Exception) {
+                        }
+                        totalSent += 1
+                        val okMsg = "Sent $totalSent preview(s)" + (if (totalSkipped > 0) " ($totalSkipped skipped)" else "")
+                        SyncState.update(ctx) { it.copy(sentThisRun = totalSent, activity = okMsg) }
+                        if (totalSent % 5 == 0) {
+                            updateNotification(okMsg)
+                            try {
+                                SyncState.saveStatusJson(ctx, PairedClient.fetchStatus(ctx))
+                            } catch (_: Exception) {
+                            }
+                        }
+                    } catch (e: Exception) {
+                        if (stopRequested || e is InterruptedException) { finishStopped(ctx); return }
+                        if (!wroteBundle) {
+                            // Local read error — skip just this 1 file and keep going
+                            totalSkipped += 1
+                            try {
+                                CameraScanner.commit(ctx, CameraScanner.Checkpoint(checkpoint.version, listOf(stamp)))
+                            } catch (_: Exception) {
+                            }
+                            continue
+                        }
+                        // Upload/network error — stop cleanly with exact reason saved
+                        SyncState.update(ctx) {
+                            it.copy(running = false, activity = "Auto-sync interrupted", lastError = friendlyError(e))
+                        }
+                        return
+                    } finally {
+                        temp.delete()
                     }
-                    CameraScanner.commit(ctx, checkpoint)
-                    val skipNote = if (totalSkipped > 0) ", $totalSkipped skipped" else ""
-                    SyncState.update(ctx) {
-                        it.copy(sentThisRun = totalSent, activity = "Sent $totalSent new preview(s)$skipNote… checking for more")
-                    }
-                    updateNotification("Sent $totalSent new preview(s)$skipNote…")
-                    try {
-                        SyncState.saveStatusJson(ctx, PairedClient.fetchStatus(ctx))
-                    } catch (_: Exception) {
-                    }
-                } catch (e: Exception) {
-                    if (stopRequested || e is InterruptedException) { finishStopped(ctx); return }
-                    SyncState.update(ctx) {
-                        it.copy(running = false, activity = "Auto-sync interrupted", lastError = friendlyError(e))
-                    }
-                    return
-                } finally {
-                    temp.delete()
                 }
             }
         }
