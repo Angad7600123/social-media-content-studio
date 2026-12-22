@@ -122,14 +122,20 @@ object CameraScanner {
         var selection = "${MediaStore.MediaColumns.SIZE}=? AND (${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?) AND ${MediaStore.MediaColumns.IS_PENDING}=0"
         if (Build.VERSION.SDK_INT >= 30) selection += " AND ${MediaStore.MediaColumns.IS_TRASHED}=0"
         val args = arrayOf(size.toString(), MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(), MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
-        return context.contentResolver.query(collection, arrayOf(MediaStore.Files.FileColumns._ID), selection, args, null)?.use { cursor ->
+        return context.contentResolver.query(collection, arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE), selection, args, null)?.use { cursor ->
             val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+            val typeColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
             var checked = 0
             while (cursor.moveToNext()) {
                 if (++checked > 1000) error("Too many matching files")
                 val id = cursor.getLong(idColumn)
                 if (MediaIdentity.primaryAssetId(id) != assetId) continue
-                val uri = ContentUris.withAppendedId(collection, id)
+                val typedCollection = when (cursor.getInt(typeColumn)) {
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    else -> continue
+                }
+                val uri = ContentUris.withAppendedId(typedCollection, id)
                 return@use if (MediaIdentity.revision(context, uri) == revision) uri else null
             }
             null
