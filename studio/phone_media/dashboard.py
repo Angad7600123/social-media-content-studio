@@ -487,11 +487,23 @@ def make_router(content_root):
                 f"<span class='pm-muted' style='margin-left:6px'>{html.escape(scan_summary['message'][:70])}</span></div></div>"
                 "</div>"
                 "<section class='pm-card'>"
-                "<div style='display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap'>"
+                "<div style='display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap'>"
                 "<div><h2>Paired Phone &amp; Sync</h2>"
-                "<p class='pm-muted'>With Companion v0.3+, tapping <strong>Start / Sync</strong> on your phone automatically finds &amp; sends new unseen photos and videos over Tailscale (no charging required, works on mobile data). You can also queue a specific folder scan here.</p></div>"
+                "<p class='pm-muted'>With Companion v0.6+, tapping <strong>Start / Sync</strong> automatically finds &amp; sends new unseen photos and videos over Tailscale (no charging required, works on mobile data).</p></div>"
+                "<button type='button' id='quick-pair-btn' class='primary'>Pair a Phone (Show QR)</button>"
                 "</div>"
-                f"<ul class='pm-list'>{paired_items or '<li class=\"pm-muted\">No paired phones yet. Open &ldquo;Connect or update phone&rdquo; below.</li>'}</ul>"
+                "<div id='quick-pair-box' hidden style='margin:12px 0;padding:14px 16px;border:1px solid #b9cef2;border-radius:12px;background:#f5f8ff;display:flex;gap:18px;align-items:center;flex-wrap:wrap'>"
+                "<img id='quick-pair-qr' alt='Pairing QR code' width='220' style='background:#fff;padding:8px;border-radius:10px;border:1px solid var(--border)'>"
+                "<div style='flex:1;min-width:220px'>"
+                "<div style='font-weight:700;font-size:1rem;margin-bottom:4px'>Scan with your S23 Camera</div>"
+                "<p class='pm-muted' style='margin:2px 0'>1. Make sure <strong>Tailscale</strong> is ON on your phone.<br>"
+                "2. Scan this QR code → tap the link → tap <strong>Pair with laptop</strong>.<br>"
+                "3. This one-time code expires after <strong>5 minutes</strong>.</p>"
+                "<div id='quick-pair-status' class='pm-muted' style='margin-top:6px'></div>"
+                "<details style='margin-top:8px'><summary style='cursor:pointer;font-size:.82rem;font-weight:600'>Show manual code</summary>"
+                "<pre id='quick-pair-manual' style='margin-top:6px'></pre></details>"
+                "</div></div>"
+                f"<ul class='pm-list'>{paired_items or '<li class=\"pm-muted\">No paired phones yet. Click <strong>Pair a Phone (Show QR)</strong> above.</li>'}</ul>"
                 "</section>"
                 "<div class='pm-grid-2'>"
                 "<section class='pm-card'><h2>Local AI Tools</h2>"
@@ -753,6 +765,37 @@ def make_router(content_root):
                 }
                 document.getElementById('start-preview').addEventListener('click', () => startSession({}));
                 document.getElementById('start-paired').addEventListener('click', () => startSession({}, true));
+                const quickPairBtn=document.getElementById('quick-pair-btn');
+                if(quickPairBtn){
+                    quickPairBtn.addEventListener('click', async () => {
+                        const box=document.getElementById('quick-pair-box');
+                        const statusEl=document.getElementById('quick-pair-status');
+                        const qrImg=document.getElementById('quick-pair-qr');
+                        const manual=document.getElementById('quick-pair-manual');
+                        quickPairBtn.disabled=true;
+                        const origText=quickPairBtn.textContent;
+                        quickPairBtn.textContent='Generating QR…';
+                        statusEl.textContent='Starting fresh Tailscale pairing code…';
+                        box.hidden=false;
+                        try{
+                            const res=await fetch('/phone-media/quick-pair',{method:'POST',headers:{'X-Phone-Token':token}});
+                            if(!res.ok){
+                                const err=await res.json().catch(()=>({detail:'Could not start pairing receiver'}));
+                                statusEl.textContent=err.detail||'Could not start pairing receiver. Is Tailscale ON?';
+                                return;
+                            }
+                            const r=await res.json();
+                            if(r.qr){qrImg.src=r.qr;qrImg.hidden=false;}else{qrImg.hidden=true;}
+                            manual.textContent='Address: '+r.address+'\\nSHA-256: '+r.fingerprint+'\\nCode: '+r.code;
+                            statusEl.textContent='Ready! Listening on '+r.address+' (expires in 5 min).';
+                        }catch(_){
+                            statusEl.textContent='Connection error while generating pairing QR.';
+                        }finally{
+                            quickPairBtn.disabled=false;
+                            quickPairBtn.textContent=origText;
+                        }
+                    });
+                }
                 document.querySelectorAll('button[data-receive]').forEach(b => b.addEventListener('click', () => {
                     const d=b.closest('li').dataset;
                     startSession({device:d.device,volume:d.volume,media_id:d.media_id,revision:d.revision});
@@ -1557,6 +1600,105 @@ def make_router(content_root):
                     session_stop.unlink(missing_ok=True)
                     session_stop = None
                 raise HTTPException(503, 'Receiver unavailable') from None
+
+    @router.post('/phone-media/quick-pair')
+    def quick_pair(request: Request, response: Response):
+        nonlocal session_process, session_stop
+        import shutil
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        ts_exe = shutil.which('tailscale')
+        if not ts_exe and os.name == 'nt':
+            cand = Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'Tailscale' / 'tailscale.exe'
+            if cand.is_file():
+                ts_exe = str(cand)
+        if not ts_exe:
+            raise HTTPException(503, 'Tailscale is not installed')
+        try:
+            ts_res = subprocess.run([ts_exe, 'ip', '-4'], capture_output=True, text=True, timeout=5, check=True)
+            ips = [line.strip() for line in ts_res.stdout.splitlines() if line.strip()]
+            if not ips:
+                raise ValueError('No Tailscale IPv4')
+            address = ips[0]
+            validate_receiver_address(address)
+        except Exception:
+            raise HTTPException(503, 'Tailscale is not connected on this laptop') from None
+        with session_lock:
+            if session_stop:
+                try:
+                    session_stop.write_text('stop', encoding='utf-8')
+                except OSError:
+                    pass
+            if session_process and session_process.poll() is None:
+                try:
+                    session_process.terminate()
+                    session_process.wait(timeout=3)
+                except Exception:
+                    pass
+            auto_stop = root / 'Metadata' / 'Pairing' / 'autostart.stop'
+            if auto_stop.parent.is_dir():
+                try:
+                    auto_stop.write_text('stop', encoding='utf-8')
+                except OSError:
+                    pass
+            if os.name == 'nt':
+                subprocess.run(
+                    ['powershell', '-NoProfile', '-Command',
+                     "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -match 'studio\\.phone_media\\.paired_receiver' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+                    capture_output=True, timeout=8,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            time.sleep(0.6)
+            auto_stop.unlink(missing_ok=True)
+            signal_dir = root / 'Metadata' / 'Connections'
+            signal_dir.mkdir(parents=True, exist_ok=True)
+            fd, signal_name = tempfile.mkstemp(prefix='stop-', suffix='.signal', dir=signal_dir)
+            os.close(fd)
+            session_stop = Path(signal_name)
+            session_stop.unlink()
+            command = [sys.executable, '-B', '-m', 'studio.phone_media.paired_receiver',
+                       '--address', address, '--port', '8768',
+                       '--content-root', str(content_root), '--stop-file', str(session_stop)]
+            try:
+                process = subprocess.Popen(command, cwd=str(Path(__file__).resolve().parents[2]),
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+                session_process = process
+                output = queue.Queue()
+                def read_header():
+                    output.put([process.stdout.readline().strip() for _ in range(4)])
+                threading.Thread(target=read_header, daemon=True).start()
+                lines = output.get(timeout=20)
+                if not lines[0].startswith('Address: ') or not lines[1].startswith('Certificate SHA-256: ') or not lines[2].startswith('Pairing code: '):
+                    raise ValueError('Receiver did not start')
+                address_value = lines[0].split(': ', 1)[1]
+                fingerprint = lines[1].split(': ', 1)[1]
+                code = lines[2].split(': ', 1)[1]
+                compact_pin = base64.urlsafe_b64encode(bytes.fromhex(fingerprint)).decode('ascii').rstrip('=')
+                payload = 'phonemedia://pair?' + urlencode({'h': address_value.removeprefix('https://'),
+                                                            'p': compact_pin, 'c': code})
+                qr = None
+                try:
+                    import cv2
+                    image = cv2.QRCodeEncoder_create().encode(payload)
+                    image = cv2.copyMakeBorder(image, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+                    image = cv2.resize(image, None, fx=5, fy=5, interpolation=cv2.INTER_NEAREST)
+                    ok, encoded = cv2.imencode('.png', image)
+                    if ok:
+                        qr = 'data:image/png;base64,' + base64.b64encode(encoded).decode('ascii')
+                except Exception:
+                    pass
+                response.headers['Cache-Control'] = 'no-store'
+                return {'address': address_value, 'fingerprint': fingerprint, 'code': code, 'qr': qr}
+            except (OSError, ValueError, queue.Empty):
+                if session_process and session_process.poll() is None:
+                    session_process.terminate()
+                session_process = None
+                if session_stop:
+                    session_stop.unlink(missing_ok=True)
+                    session_stop = None
+                raise HTTPException(503, 'Could not start paired receiver') from None
 
     @router.post('/phone-media/session/stop')
     def stop_session(request: Request):
