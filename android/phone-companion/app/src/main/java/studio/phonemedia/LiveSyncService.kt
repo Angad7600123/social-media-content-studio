@@ -50,7 +50,8 @@ object SyncState {
         val raw = prefs.getString("last_status_json", null)
         val lastMs = prefs.getLong("last_contact_ms", 0L)
         val lastAct = prefs.getString("camera_sync_status", null) ?: "Idle — ready"
-        var snap = current.copy(activity = lastAct, lastContactMs = lastMs)
+        val lastErr = prefs.getString("last_sync_error", null)
+        var snap = current.copy(activity = lastAct, lastError = lastErr, lastContactMs = lastMs)
         if (raw != null) {
             try {
                 snap = applyStatusJson(snap, JSONObject(raw), lastMs, connected = false)
@@ -91,9 +92,11 @@ object SyncState {
         val next = transform(current)
         current = next
         if (context != null) {
-            context.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
+            val edit = context.getSharedPreferences("phone_media", Context.MODE_PRIVATE).edit()
                 .putString("camera_sync_status", next.activity)
-                .apply()
+            if (next.lastError != null) edit.putString("last_sync_error", next.lastError)
+            else edit.remove("last_sync_error")
+            edit.apply()
         }
         mainHandler.post {
             for (listener in listeners) {
@@ -435,20 +438,23 @@ class LiveSyncService : Service() {
                             try {
                                 val writer = PreviewBundleWriter(ctx, CameraScanner.deviceId(ctx))
                                 temp.outputStream().use {
-                                    writer.createBundle(it, items, if (allFolders) folders else null) { stopRequested }
+                                    writer.createBundle(it, items, if (allFolders) folders else null, allowPartial = true) { stopRequested }
                                 }
                                 if (stopRequested) { finishStopped(ctx); return }
-                                val sendMsg = "Sending batch $batchNum (${items.size} items, $totalSent sent)…"
-                                SyncState.update(ctx) { it.copy(activity = sendMsg) }
-                                updateNotification(sendMsg)
-                                PairedClient.send(ctx, temp, workId) { stopRequested }
-                                if (stopRequested) { finishStopped(ctx); return }
+                                if (writer.sentCount > 0) {
+                                    val sendMsg = "Sending batch $batchNum (${writer.sentCount} items, $totalSent sent)…"
+                                    SyncState.update(ctx) { it.copy(activity = sendMsg) }
+                                    updateNotification(sendMsg)
+                                    PairedClient.send(ctx, temp, workId) { stopRequested }
+                                    if (stopRequested) { finishStopped(ctx); return }
+                                    totalSent += writer.sentCount
+                                }
                                 CameraScanner.commit(ctx, checkpoint)
-                                totalSent += items.size
+                                val skipNote = if (writer.skippedCount > 0) " (${writer.skippedCount} unreadable skipped)" else ""
                                 SyncState.update(ctx) {
-                                    it.copy(sentThisRun = totalSent, activity = "Synced $totalSent preview(s)… checking for more")
+                                    it.copy(sentThisRun = totalSent, activity = "Synced $totalSent preview(s)$skipNote… checking for more")
                                 }
-                                updateNotification("Synced $totalSent preview(s)…")
+                                updateNotification("Synced $totalSent preview(s)$skipNote…")
                                 // Refresh laptop status every batch so progress stays live
                                 try {
                                     SyncState.saveStatusJson(ctx, PairedClient.fetchStatus(ctx))
@@ -495,6 +501,7 @@ class LiveSyncService : Service() {
             SyncState.update(ctx) { it.copy(activity = label) }
             updateNotification(label)
             var autoBatch = 0
+            var totalSkipped = 0
             while (!stopRequested) {
                 if (cacheDir.usableSpace < 250_000_000L) {
                     SyncState.update(ctx) {
@@ -520,20 +527,24 @@ class LiveSyncService : Service() {
                 try {
                     val writer = PreviewBundleWriter(ctx, CameraScanner.deviceId(ctx))
                     temp.outputStream().use {
-                        writer.createBundle(it, items, CameraScanner.allowedFolders) { stopRequested }
+                        writer.createBundle(it, items, CameraScanner.allowedFolders, allowPartial = true) { stopRequested }
                     }
                     if (stopRequested) { finishStopped(ctx); return }
-                    val sendMsg = "Auto-sending batch $autoBatch (${items.size} new, $totalSent sent)…"
-                    SyncState.update(ctx) { it.copy(activity = sendMsg) }
-                    updateNotification(sendMsg)
-                    PairedClient.send(ctx, temp, workId = null) { stopRequested }
-                    if (stopRequested) { finishStopped(ctx); return }
+                    totalSkipped += writer.skippedCount
+                    if (writer.sentCount > 0) {
+                        val sendMsg = "Auto-sending batch $autoBatch (${writer.sentCount} new, $totalSent sent)…"
+                        SyncState.update(ctx) { it.copy(activity = sendMsg) }
+                        updateNotification(sendMsg)
+                        PairedClient.send(ctx, temp, workId = null) { stopRequested }
+                        if (stopRequested) { finishStopped(ctx); return }
+                        totalSent += writer.sentCount
+                    }
                     CameraScanner.commit(ctx, checkpoint)
-                    totalSent += items.size
+                    val skipNote = if (totalSkipped > 0) ", $totalSkipped skipped" else ""
                     SyncState.update(ctx) {
-                        it.copy(sentThisRun = totalSent, activity = "Sent $totalSent new preview(s)… checking for more")
+                        it.copy(sentThisRun = totalSent, activity = "Sent $totalSent new preview(s)$skipNote… checking for more")
                     }
-                    updateNotification("Sent $totalSent new preview(s)…")
+                    updateNotification("Sent $totalSent new preview(s)$skipNote…")
                     try {
                         SyncState.saveStatusJson(ctx, PairedClient.fetchStatus(ctx))
                     } catch (_: Exception) {

@@ -148,7 +148,7 @@ def serve(address, port, content_root, stop_file=None):
 
         def do_POST(self):
             nonlocal pair_used, pair_failures
-            self.connection.settimeout(10)
+            self.connection.settimeout(60)
             device = self.headers.get('X-Device', '')
             if not re.fullmatch(r'[a-f0-9-]{36}', device):
                 self.send_error(400)
@@ -426,7 +426,8 @@ def serve(address, port, content_root, stop_file=None):
                     self.answer(200, result)
                 finally:
                     path.unlink(missing_ok=True)
-            except Exception:
+            except Exception as exc:
+                print(f'preview-bundle rejected ({type(exc).__name__})', flush=True)
                 self.send_error(400, 'Bundle could not be imported')
 
     class Server(ThreadingHTTPServer):
