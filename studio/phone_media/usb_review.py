@@ -116,17 +116,19 @@ def device_id():
 
 
 def wait_for_phone(db, device, indexed, skipped, resume_state):
+    global USB_SERIAL
     status(db, 'waiting', indexed, skipped, 'Waiting for the same USB phone to reconnect')
     while True:
         for _ in range(15):
             if STOP.exists(): raise UserStopped()
             time.sleep(1)
         try:
+            USB_SERIAL = None
             if usb_connected() and device_id() == device:
                 status(db, resume_state, indexed, skipped)
                 return
         except (OSError, RuntimeError, subprocess.SubprocessError, ET.ParseError):
-            pass
+            USB_SERIAL = None
         status(db, 'waiting', indexed, skipped, 'Waiting for the same USB phone to reconnect')
 
 

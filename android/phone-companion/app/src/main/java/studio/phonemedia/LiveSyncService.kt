@@ -36,6 +36,7 @@ object SyncState {
         val catalogueAssets: Int = 0,
         val sentThisRun: Int = 0,
         val trashQueuedCount: Int = 0,
+        val transport: String = "",
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -78,6 +79,13 @@ object SyncState {
             nextAction = work?.optString("next_action")?.takeIf { it.isNotEmpty() && it != "null" },
             catalogueAssets = json.optInt("catalogue_assets", base.catalogueAssets),
             trashQueuedCount = json.optInt("trash_pending_count", base.trashQueuedCount),
+            transport = json.optString("transport").takeIf { it.isNotEmpty() && it != "null" }?.let {
+                when (it) {
+                    "usb-adb" -> "USB ADB"
+                    "tailscale" -> "Tailscale"
+                    else -> "LAN"
+                }
+            } ?: PairedClient.lastTransport.ifEmpty { base.transport },
         )
     }
 
@@ -299,9 +307,9 @@ class LiveSyncService : Service() {
             return
         }
 
-        if (!CameraScanner.isNetworkAllowed(ctx)) {
-            val msg = if (CameraScanner.allowMobileData(ctx)) "No internet connection"
-            else "On mobile data (enable 'Allow mobile data' toggle)"
+        if (!CameraScanner.isNetworkAllowed(ctx) && !PairedClient.usbTunnelReachable(ctx)) {
+            val msg = if (CameraScanner.allowMobileData(ctx)) "No internet or USB ADB connection"
+            else "On mobile data (enable 'Allow mobile data' or plug in USB)"
             SyncState.update(ctx) {
                 it.copy(running = false, checking = false, activity = msg, lastError = msg)
             }

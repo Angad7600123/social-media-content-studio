@@ -737,10 +737,10 @@ class MainActivity : Activity() {
             SyncState.update { it.copy(connected = false, checking = false) }
             return
         }
-        if (!CameraScanner.isNetworkAllowed(this)) {
+        if (!CameraScanner.isNetworkAllowed(this) && !PairedClient.usbTunnelReachable(this)) {
             if (manual) {
-                val msg = if (CameraScanner.allowMobileData(this)) "No internet connection"
-                else "On mobile data — turn on 'Allow mobile data'"
+                val msg = if (CameraScanner.allowMobileData(this)) "No internet or USB ADB connection"
+                else "On mobile data — turn on 'Allow mobile data' or plug in USB"
                 SyncState.update { it.copy(connected = false, checking = false, activity = msg, lastError = null) }
             } else {
                 renderSnapshot(SyncState.current)
@@ -806,7 +806,7 @@ class MainActivity : Activity() {
                 connPill.setTextColor(warnText)
             }
             snap.connected -> {
-                connPill.text = "● Connected"
+                connPill.text = if (snap.transport.isNotEmpty()) "● ${snap.transport}" else "● Connected"
                 connPill.background = roundRect(okBg, 20)
                 connPill.setTextColor(okText)
             }
@@ -825,7 +825,10 @@ class MainActivity : Activity() {
         pairText.text = if (paired) "Paired ✓  (${pairing!!.host})" else "Not paired"
         pairText.setTextColor(if (paired) okText else dangerText)
 
-        networkText.text = CameraScanner.networkLabel(this)
+        networkText.text = if (snap.connected && snap.transport == "USB ADB")
+            "USB ADB cable (fastest)"
+        else
+            CameraScanner.networkLabel(this) + (if (snap.connected && snap.transport.isNotEmpty()) " · ${snap.transport}" else "")
         lastContactText.text = formatAgo(snap.lastContactMs)
 
         queuedText.text = when {

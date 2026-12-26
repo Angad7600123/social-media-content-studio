@@ -489,8 +489,16 @@ def make_router(content_root):
                 "<section class='pm-card'>"
                 "<div style='display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap'>"
                 "<div><h2>Paired Phone &amp; Sync</h2>"
-                "<p class='pm-muted'>With Companion v0.6+, tapping <strong>Start / Sync</strong> automatically finds &amp; sends new unseen photos and videos over Tailscale (no charging required, works on mobile data).</p></div>"
+                "<p class='pm-muted'>With Companion v0.8+, your phone <strong>automatically connects over USB ADB when plugged in</strong> (fastest, no Tailscale needed) and seamlessly falls back to <strong>Tailscale</strong> when unplugged or on mobile data.</p></div>"
+                "<div class='pm-actions' style='margin:0'>"
+                "<button type='button' id='usb-connect-btn'>Enable USB Tunnel</button>"
+                "<button type='button' id='backup-meta-btn'>Backup &amp; Verify Metadata</button>"
                 "<button type='button' id='quick-pair-btn' class='primary'>Pair a Phone (Show QR)</button>"
+                "</div></div>"
+                "<div style='display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0 4px'>"
+                "<span id='usb-adb-pill' class='pm-pill off'>Checking USB ADB…</span>"
+                "<span id='last-transport-pill' class='pm-pill off'>Last transport: —</span>"
+                "<span id='usb-backup-msg' class='pm-muted'></span>"
                 "</div>"
                 "<div id='quick-pair-box' hidden style='margin:12px 0;padding:14px 16px;border:1px solid #b9cef2;border-radius:12px;background:#f5f8ff;display:flex;gap:18px;align-items:center;flex-wrap:wrap'>"
                 "<img id='quick-pair-qr' alt='Pairing QR code' width='220' style='background:#fff;padding:8px;border-radius:10px;border:1px solid var(--border)'>"
@@ -681,6 +689,60 @@ def make_router(content_root):
                       body:JSON.stringify({path:document.getElementById('bundle-path').value})});
                     message.textContent=response.ok ? ' Imported. Reload to view.' : ' Import failed. Check the bundle path.';
                 });
+                async function refreshUsbStatus(){
+                    const pill=document.getElementById('usb-adb-pill');
+                    const tp=document.getElementById('last-transport-pill');
+                    if(!pill||!tp)return;
+                    try{
+                        const r=await fetch('/phone-media/usb-status',{cache:'no-store'});
+                        if(!r.ok)return;
+                        const s=await r.json();
+                        if(s.connected && s.reverse_active){
+                            pill.className='pm-pill ok';
+                            pill.textContent=`● USB ADB tunnel active${s.model?` (${s.model})`:''}`;
+                        }else if(s.connected){
+                            pill.className='pm-pill warn';
+                            pill.textContent=`● USB connected${s.model?` (${s.model})`:''} — click Enable USB Tunnel`;
+                        }else{
+                            pill.className='pm-pill off';
+                            pill.textContent='USB ADB disconnected (using Tailscale)';
+                        }
+                        if(s.last_transport){
+                            const lbl=s.last_transport==='usb-adb'?'USB ADB':s.last_transport==='tailscale'?'Tailscale':'LAN';
+                            tp.className='pm-pill '+(s.last_transport==='usb-adb'?'ok':'info');
+                            tp.textContent=`Last transport: ${lbl}`;
+                        }
+                    }catch(_){}
+                }
+                const usbBtn=document.getElementById('usb-connect-btn');
+                if(usbBtn){
+                    usbBtn.addEventListener('click', async ()=>{
+                        const msg=document.getElementById('usb-backup-msg');
+                        usbBtn.disabled=true;
+                        msg.textContent='Setting up USB ADB reverse tunnel…';
+                        try{
+                            const res=await fetch('/phone-media/usb-connect',{method:'POST',headers:{'X-Phone-Token':token}});
+                            const d=await res.json().catch(()=>({}));
+                            msg.textContent=(res.ok && d.reverse_active)?'USB ADB tunnel active! Phone sync will now use USB directly.':(d.connected?'USB phone detected, but tunnel failed. Reconnect cable/USB debugging.':'No authorized USB phone detected.');
+                        }catch(_){msg.textContent='Could not check USB ADB.';}
+                        finally{usbBtn.disabled=false;refreshUsbStatus();}
+                    });
+                }
+                const bkBtn=document.getElementById('backup-meta-btn');
+                if(bkBtn){
+                    bkBtn.addEventListener('click', async ()=>{
+                        const msg=document.getElementById('usb-backup-msg');
+                        bkBtn.disabled=true;
+                        msg.textContent='Creating & verifying metadata backup…';
+                        try{
+                            const res=await fetch('/phone-media/backup-metadata',{method:'POST',headers:{'X-Phone-Token':token}});
+                            const d=await res.json().catch(()=>({}));
+                            msg.textContent=(res.ok && d.valid)?`Backup verified (${d.files.length} DBs/files saved in Metadata/Backups).`:'Backup failed.';
+                        }catch(_){msg.textContent='Backup request failed.';}
+                        finally{bkBtn.disabled=false;}
+                    });
+                }
+                refreshUsbStatus();
                 document.querySelectorAll('button[data-analyse]').forEach(b => b.addEventListener('click', async () => {
                     const row=b.closest('li'), d=row.dataset, message=row.querySelector('.message');
                     message.textContent=' Analysing locally…';
@@ -1699,6 +1761,40 @@ def make_router(content_root):
                     session_stop.unlink(missing_ok=True)
                     session_stop = None
                 raise HTTPException(503, 'Could not start paired receiver') from None
+
+    @router.get('/phone-media/usb-status')
+    def usb_status():
+        from . import adb_bridge
+        info = adb_bridge.status(port=8768)
+        meta_path = root / 'Metadata' / 'Pairing' / 'last-transport.json'
+        info['last_transport'] = None
+        info['last_transport_updated'] = None
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding='utf-8'))
+                info['last_transport'] = meta.get('transport')
+                info['last_transport_updated'] = meta.get('updated')
+            except (OSError, ValueError):
+                pass
+        return info
+
+    @router.post('/phone-media/usb-connect')
+    def usb_connect(request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from . import adb_bridge
+        return adb_bridge.ensure_reverse(port=8768)
+
+    @router.post('/phone-media/backup-metadata')
+    def backup_metadata(request: Request):
+        if (request.headers.get('origin') not in ('http://127.0.0.1:8765', 'http://localhost:8765')
+                or not secrets.compare_digest(request.headers.get('x-phone-token', ''), csrf)):
+            raise HTTPException(403, 'Invalid request')
+        from .backup import create_backup, verify_backup
+        created = create_backup(root)
+        verified = verify_backup(created['path'])
+        return {'valid': verified['valid'], 'files': verified['files']}
 
     @router.post('/phone-media/session/stop')
     def stop_session(request: Request):

@@ -62,9 +62,58 @@ object PairingStore {
 }
 
 object PairedClient {
+    @Volatile
+    var lastTransport: String = ""
+        private set
+
+    private fun portOf(host: String): Int {
+        val idx = host.lastIndexOf(':')
+        return if (idx >= 0) host.substring(idx + 1).toIntOrNull()?.takeIf { it in 1..65535 } ?: 8768 else 8768
+    }
+
+    private fun classifyHost(host: String): String {
+        if (host.startsWith("127.")) return "USB ADB"
+        val ip = host.substringBefore(':').split('.')
+        if (ip.size == 4) {
+            val a = ip[0].toIntOrNull()
+            val b = ip[1].toIntOrNull()
+            if (a == 100 && b != null && b in 64..127) return "Tailscale"
+        }
+        return "LAN"
+    }
+
+    fun usbTunnelReachable(context: Context): Boolean {
+        val pairing = try { PairingStore.load(context) } catch (_: Exception) { null } ?: return false
+        val port = portOf(pairing.host)
+        return try {
+            java.net.Socket().use { sock ->
+                sock.connect(java.net.InetSocketAddress("127.0.0.1", port), 350)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun activeHost(context: Context, pairing: Pairing): String {
+        val port = portOf(pairing.host)
+        val useUsb = try {
+            java.net.Socket().use { sock ->
+                sock.connect(java.net.InetSocketAddress("127.0.0.1", port), 350)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+        val chosen = if (useUsb) "127.0.0.1:$port" else pairing.host
+        lastTransport = classifyHost(chosen)
+        return chosen
+    }
+
     private fun workRequest(context: Context, path: String, body: ByteArray, connectTimeoutMs: Int = 15000, readTimeoutMs: Int = 60000): JSONObject {
         val pairing = PairingStore.load(context) ?: error("Phone is not paired")
-        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, path, connectTimeoutMs, readTimeoutMs)
+        val targetHost = activeHost(context, pairing)
+        val connection = PinnedConnection.openPinned(targetHost, pairing.pin, path, connectTimeoutMs, readTimeoutMs)
         try {
             connection.setFixedLengthStreamingMode(body.size)
             connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
@@ -120,7 +169,7 @@ object PairedClient {
     fun send(context: Context, file: File, workId: String? = null, stopped: () -> Boolean = { false }) {
         val pairing = PairingStore.load(context) ?: error("Phone is not paired")
         require(file.length() in 1L..100_000_000L)
-        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, "/preview-bundle")
+        val connection = PinnedConnection.openPinned(activeHost(context, pairing), pairing.pin, "/preview-bundle")
         try {
             connection.setFixedLengthStreamingMode(file.length())
             connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
@@ -177,7 +226,7 @@ object PairedClient {
         require(pendingWork(context)?.optString("id") == workId)
         val checksum = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
         val pairing = PairingStore.load(context) ?: error("Phone is not paired")
-        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, "/requested-original")
+        val connection = PinnedConnection.openPinned(activeHost(context, pairing), pairing.pin, "/requested-original")
         try {
             connection.readTimeout = 300_000
             connection.setFixedLengthStreamingMode(size)
@@ -211,7 +260,7 @@ object PairedClient {
         val pairing = PairingStore.load(context) ?: error("Phone is not paired")
         val body = JSONObject().put("ids", org.json.JSONArray(ids)).put("complete", complete)
             .toString().toByteArray(Charsets.UTF_8)
-        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, "/scope")
+        val connection = PinnedConnection.openPinned(activeHost(context, pairing), pairing.pin, "/scope")
         try {
             connection.setFixedLengthStreamingMode(body.size)
             connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
@@ -229,7 +278,7 @@ object PairedClient {
         val pairing = PairingStore.load(context) ?: error("Phone is not paired")
         val body = JSONObject().put("volume", "selection").put("items", items).toString().toByteArray(Charsets.UTF_8)
         require(body.size <= 100_000)
-        val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, "/hashes")
+        val connection = PinnedConnection.openPinned(activeHost(context, pairing), pairing.pin, "/hashes")
         try {
             connection.setFixedLengthStreamingMode(body.size)
             connection.setRequestProperty("Authorization", "Bearer " + pairing.token)
@@ -245,7 +294,7 @@ object PairedClient {
         val pairing = PairingStore.load(context) ?: return false
         var remote = false
         try {
-            val connection = PinnedConnection.openPinned(pairing.host, pairing.pin, "/unpair")
+            val connection = PinnedConnection.openPinned(activeHost(context, pairing), pairing.pin, "/unpair")
             try {
                 connection.setFixedLengthStreamingMode(0)
                 connection.setRequestProperty("Authorization", "Bearer " + pairing.token)

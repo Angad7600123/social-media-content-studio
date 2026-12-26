@@ -134,6 +134,26 @@ def serve(address, port, content_root, stop_file=None):
     transfer_lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
+        def client_transport(self):
+            ip = self.client_address[0] if self.client_address else ''
+            if ip == '127.0.0.1':
+                return 'usb-adb'
+            if ip.startswith('100.'):
+                try:
+                    import ipaddress
+                    if ipaddress.ip_address(ip) in ipaddress.ip_network('100.64.0.0/10'):
+                        return 'tailscale'
+                except ValueError:
+                    pass
+            return 'lan'
+
+        def record_transport(self, transport):
+            try:
+                meta = root / 'Metadata' / 'Pairing' / 'last-transport.json'
+                meta.parent.mkdir(parents=True, exist_ok=True)
+                meta.write_text(json.dumps({'transport': transport, 'updated': int(time.time())}), encoding='utf-8')
+            except OSError:
+                pass
         def log_message(self, *_):
             pass
 
@@ -185,6 +205,8 @@ def serve(address, port, content_root, stop_file=None):
                 return
             if self.path == '/status':
                 try:
+                    transport = self.client_transport()
+                    self.record_transport(transport)
                     with transfer_lock:
                         def read_status():
                             pending = work.pending(
@@ -219,6 +241,7 @@ def serve(address, port, content_root, stop_file=None):
                                 pass
                             return {
                                 'paired': True,
+                                'transport': transport,
                                 'server_time': int(time.time()),
                                 'review': review_info,
                                 'work': {
@@ -478,6 +501,36 @@ def serve(address, port, content_root, stop_file=None):
     context.load_cert_chain(cert, key, password=password)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     server.timeout = 1
+
+    # Also bind strictly to 127.0.0.1 for USB `adb reverse` dual transport
+    loopback_server = None
+    stopped_flag = threading.Event()
+    if address != '127.0.0.1':
+        try:
+            loopback_server = Server(('127.0.0.1', server.server_port), Handler)
+            loopback_server.socket = context.wrap_socket(loopback_server.socket, server_side=True)
+            loopback_server.timeout = 1
+            def serve_loopback():
+                try:
+                    while not stopped_flag.is_set() and not (stop_file and Path(stop_file).exists()):
+                        loopback_server.handle_request()
+                finally:
+                    loopback_server.server_close()
+            threading.Thread(target=serve_loopback, daemon=True).start()
+        except OSError:
+            loopback_server = None
+
+    def adb_reverse_watcher():
+        from . import adb_bridge
+        while not stopped_flag.is_set() and not (stop_file and Path(stop_file).exists()):
+            try:
+                adb_bridge.ensure_reverse(port=server.server_port)
+            except Exception:
+                pass
+            stopped_flag.wait(10)
+
+    threading.Thread(target=adb_reverse_watcher, daemon=True).start()
+
     print('Address: https://' + address + ':' + str(server.server_port), flush=True)
     print('Certificate SHA-256: ' + fingerprint, flush=True)
     print('Pairing code: ' + pair_code, flush=True)
@@ -486,6 +539,7 @@ def serve(address, port, content_root, stop_file=None):
         while not (stop_file and Path(stop_file).exists()):
             server.handle_request()
     finally:
+        stopped_flag.set()
         server.server_close()
 
 
