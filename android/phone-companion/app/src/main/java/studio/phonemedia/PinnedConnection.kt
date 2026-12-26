@@ -11,15 +11,15 @@ import javax.net.ssl.X509TrustManager
 
 object PinnedConnection {
     fun openPinned(host: String, pin: String, path: String, connectTimeoutMs: Int = 15000, readTimeoutMs: Int = 60000): HttpsURLConnection {
-        require(pin.matches(Regex("[a-f0-9]{64}")))
-        require(path in setOf("/pair", "/unpair", "/preview-bundle", "/original", "/requested-original", "/scope", "/hashes", "/work", "/work/complete", "/status", "/trash-queue", "/trash-confirm"))
+        require(pin.matches(Regex("[a-f0-9]{64}"))) { "Invalid certificate pin format" }
+        require(path in setOf("/pair", "/unpair", "/preview-bundle", "/original", "/requested-original", "/scope", "/hashes", "/work", "/work/complete", "/status", "/trash-queue", "/trash-confirm")) { "Unsupported path: $path" }
         val parts = host.split(":")
-        require(parts.size == 2 && parts[1].toInt() in 1..65535)
+        require(parts.size == 2 && parts[1].toIntOrNull()?.let { it in 1..65535 } == true) { "Invalid host: $host" }
         val address = InetAddress.getByName(parts[0])
-        require(address is Inet4Address)
+        require(address is Inet4Address) { "Host must be IPv4: ${parts[0]}" }
         val octets = address.address.map { it.toInt() and 0xff }
         val tailscaleRange = octets[0] == 100 && octets[1] in 64..127
-        require(address.isLoopbackAddress || address.isSiteLocalAddress || tailscaleRange)
+        require(address.isLoopbackAddress || address.isSiteLocalAddress || tailscaleRange) { "Address outside private/Tailscale/USB range: ${parts[0]}" }
         val manager = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {

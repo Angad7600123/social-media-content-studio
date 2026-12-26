@@ -544,7 +544,7 @@ class LiveSyncService : Service() {
                             writer.createBundle(it, listOf(uri), CameraScanner.allowedFolders, allowPartial = true) { stopRequested }
                         }
                         if (stopRequested) { finishStopped(ctx); return }
-                        if (writer.sentCount == 0) {
+                        if (writer.sentCount == 0 || temp.length() !in 1L..100_000_000L) {
                             totalSkipped += 1
                             try {
                                 CameraScanner.commit(ctx, CameraScanner.Checkpoint(checkpoint.version, listOf(stamp)))
@@ -573,6 +573,14 @@ class LiveSyncService : Service() {
                         if (stopRequested || e is InterruptedException) { finishStopped(ctx); return }
                         if (!wroteBundle) {
                             // Local read error — skip just this 1 file and keep going
+                            totalSkipped += 1
+                            try {
+                                CameraScanner.commit(ctx, CameraScanner.Checkpoint(checkpoint.version, listOf(stamp)))
+                            } catch (_: Exception) {
+                            }
+                            continue
+                        }
+                        if (e is IllegalArgumentException && e.message?.startsWith("Preview bundle size") == true) {
                             totalSkipped += 1
                             try {
                                 CameraScanner.commit(ctx, CameraScanner.Checkpoint(checkpoint.version, listOf(stamp)))
@@ -623,10 +631,10 @@ class LiveSyncService : Service() {
     private fun friendlyError(e: Exception): String {
         val name = e.javaClass.simpleName
         return when {
-            name.contains("SocketTimeout") || name.contains("ConnectException") -> "Laptop unreachable. Check Tailscale is ON on both devices."
+            name.contains("SocketTimeout") || name.contains("ConnectException") -> "Laptop unreachable. Check USB cable or Tailscale."
             name.contains("Certificate") || name.contains("SSL") -> "TLS certificate mismatch. Re-pair if the laptop key changed."
             name.contains("UnknownHost") -> "Invalid laptop address."
-            else -> e.message?.take(120) ?: name
+            else -> "${name}: ${e.message?.take(140) ?: "unknown"}"
         }
     }
 }

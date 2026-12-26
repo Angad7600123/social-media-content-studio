@@ -168,7 +168,7 @@ object PairedClient {
 
     fun send(context: Context, file: File, workId: String? = null, stopped: () -> Boolean = { false }) {
         val pairing = PairingStore.load(context) ?: error("Phone is not paired")
-        require(file.length() in 1L..100_000_000L)
+        require(file.length() in 1L..100_000_000L) { "Preview bundle size invalid (${file.length()} bytes)" }
         val connection = PinnedConnection.openPinned(activeHost(context, pairing), pairing.pin, "/preview-bundle")
         try {
             connection.setFixedLengthStreamingMode(file.length())
