@@ -511,8 +511,11 @@ class LiveSyncService : Service() {
             SyncState.update(ctx) { it.copy(activity = label) }
             updateNotification(label)
             var totalSkipped = 0
+            // Use filesDir/sync-tmp instead of cacheDir so Android/Samsung cannot evict temp ZIPs mid-sync.
+            val tmpDir = File(filesDir, "sync-tmp").apply { mkdirs() }
+            tmpDir.listFiles()?.forEach { it.delete() }
             while (!stopRequested) {
-                if (cacheDir.usableSpace < 250_000_000L) {
+                if (tmpDir.usableSpace < 250_000_000L) {
                     SyncState.update(ctx) {
                         it.copy(running = false, activity = "Low phone storage", lastError = "Free at least 250 MB for temporary previews.")
                     }
@@ -536,7 +539,8 @@ class LiveSyncService : Service() {
                     val prepMsg = "Syncing 1-by-1 (${totalSent} sent" + (if (totalSkipped > 0) ", $totalSkipped skipped" else "") + ")…"
                     SyncState.update(ctx) { it.copy(activity = prepMsg) }
                     if (totalSent % 5 == 0) updateNotification(prepMsg)
-                    val temp = File.createTempFile("phone-preview-1x1-", ".zip", cacheDir)
+                    tmpDir.mkdirs()
+                    val temp = File.createTempFile("phone-preview-1x1-", ".zip", tmpDir)
                     var wroteBundle = false
                     try {
                         val writer = PreviewBundleWriter(ctx, CameraScanner.deviceId(ctx))
@@ -544,7 +548,7 @@ class LiveSyncService : Service() {
                             writer.createBundle(it, listOf(uri), CameraScanner.allowedFolders, allowPartial = true) { stopRequested }
                         }
                         if (stopRequested) { finishStopped(ctx); return }
-                        if (writer.sentCount == 0 || temp.length() !in 1L..100_000_000L) {
+                        if (writer.sentCount == 0 || !temp.isFile || temp.length() !in 1L..100_000_000L) {
                             totalSkipped += 1
                             try {
                                 CameraScanner.commit(ctx, CameraScanner.Checkpoint(checkpoint.version, listOf(stamp)))
@@ -571,8 +575,8 @@ class LiveSyncService : Service() {
                         }
                     } catch (e: Exception) {
                         if (stopRequested || e is InterruptedException) { finishStopped(ctx); return }
-                        if (!wroteBundle) {
-                            // Local read error — skip just this 1 file and keep going
+                        if (!wroteBundle || e is java.io.FileNotFoundException) {
+                            // Local read or transient temp-file error — skip just this 1 file and keep going
                             totalSkipped += 1
                             try {
                                 CameraScanner.commit(ctx, CameraScanner.Checkpoint(checkpoint.version, listOf(stamp)))
